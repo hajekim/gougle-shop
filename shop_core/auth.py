@@ -1,0 +1,66 @@
+"""Signed session token helper enforcing server-side customer_id injection (BOLA/IDOR defense)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+from dataclasses import dataclass
+
+DEFAULT_SESSION_SECRET = "local-dev-session-secret-change-in-prod"
+SESSION_TTL_SECONDS = 86_400
+
+
+@dataclass(frozen=True)
+class SessionIdentity:
+    actor_id: str
+    is_authenticated: bool
+    membership_tier: str
+
+
+def _get_secret(secret: str | None = None) -> bytes:
+    raw = secret if secret is not None else os.environ.get("SESSION_SECRET", DEFAULT_SESSION_SECRET)
+    return raw.encode("utf-8")
+
+
+def mint_session_token(
+    actor_id: str,
+    *,
+    is_authenticated: bool,
+    membership_tier: str = "guest",
+    ttl_seconds: int = SESSION_TTL_SECONDS,
+    secret: str | None = None,
+) -> str:
+    """Create an HMAC-SHA256 signed session token bound to an actor_id (anon_* or CUST-*)."""
+    payload = {
+        "sub": actor_id,
+        "auth": is_authenticated,
+        "tier": membership_tier,
+        "exp": int(time.time()) + ttl_seconds,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(_get_secret(secret), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def verify_session_token(token: str, *, secret: str | None = None) -> SessionIdentity:
+    """Verify HMAC-SHA256 session token and return trusted SessionIdentity."""
+    if not token or "." not in token:
+        raise ValueError("Invalid session token format.")
+    b64, sig = token.rsplit(".", 1)
+    expected = hmac.new(_get_secret(secret), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        raise ValueError("Session token signature verification failed.")
+    padded = b64 + "=" * (-len(b64) % 4)
+    data = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+    if int(data.get("exp", 0)) < int(time.time()):
+        raise ValueError("Session token has expired.")
+    return SessionIdentity(
+        actor_id=str(data["sub"]),
+        is_authenticated=bool(data.get("auth", False)),
+        membership_tier=str(data.get("tier", "guest")),
+    )

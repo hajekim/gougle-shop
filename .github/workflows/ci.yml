@@ -1,0 +1,22 @@
+name: Zero-Billing CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: |
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e .
+      - run: .venv/bin/python -m shop_data.generate_catalog --out-dir generated
+      - run: .venv/bin/python -m shop_data.validate_customer_okf okf_customer_bundle --manifest-out generated/okf_customer_manifest.json
+      - run: .venv/bin/python -m pytest tests/ -v
