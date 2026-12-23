@@ -196,7 +196,7 @@ export default function App() {
       showToast("상단에서 데모 고객(예: 김구글 VIP)으로 먼저 로그인해 주세요.");
       return;
     }
-    const idemKey = `chk-${actor.actor_id}-${expectedHash}-${Date.now()}`;
+    const idemKey = `chk-${actor.actor_id}-${expectedHash}`;
     const res = await fetch("/api/checkout", {
       method: "POST",
       headers: apiHeaders(),

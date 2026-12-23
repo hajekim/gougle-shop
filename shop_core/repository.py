@@ -842,20 +842,29 @@ class FirestoreCommerceRepository:
         return self.get_cart_items(actor_id)
 
     def merge_guest_cart(self, guest_id: str, customer_id: str) -> list[dict[str, Any]]:
+        """Atomically merge guest (anon_*) cart into authenticated customer cart via Firestore transaction."""
+        from google.cloud import firestore
+
         if not guest_id or guest_id == customer_id:
             return self.get_cart_items(customer_id)
         guest_ref = self.db.collection("carts").document(guest_id)
         cust_ref = self.db.collection("carts").document(customer_id)
-        g_snap = guest_ref.get()
-        if not g_snap.exists:
-            return self.get_cart_items(customer_id)
-        g_items: dict[str, int] = (g_snap.to_dict() or {}).get("items", {})
-        c_snap = cust_ref.get()
-        c_items: dict[str, int] = dict((c_snap.to_dict() or {}).get("items", {})) if c_snap.exists else {}
-        for vid, qty in g_items.items():
-            c_items[vid] = int(c_items.get(vid, 0)) + int(qty)
-        cust_ref.set({"items": c_items, "updated_at": _utc_now()})
-        guest_ref.delete()
+        transaction = self.db.transaction()
+
+        @firestore.transactional
+        def _merge_txn(txn: Any) -> None:
+            g_snap = guest_ref.get(transaction=txn)
+            if not g_snap.exists:
+                return
+            c_snap = cust_ref.get(transaction=txn)
+            g_items: dict[str, int] = (g_snap.to_dict() or {}).get("items", {})
+            c_items: dict[str, int] = dict((c_snap.to_dict() or {}).get("items", {})) if c_snap.exists else {}
+            for vid, qty in g_items.items():
+                c_items[vid] = int(c_items.get(vid, 0)) + int(qty)
+            txn.set(cust_ref, {"items": c_items, "updated_at": _utc_now()})
+            txn.delete(guest_ref)
+
+        _merge_txn(transaction)
         return self.get_cart_items(customer_id)
 
     def quote_actor_cart(
@@ -961,12 +970,18 @@ class FirestoreCommerceRepository:
         def _txn(txn: Any) -> dict[str, Any]:
             if idem_ref.get(transaction=txn).exists:
                 raise CheckoutError("Duplicate idempotency_key detected concurrently.")
-            # Read all variant docs and coupon lock doc before any writes
+            # Read all variant docs and verify stock + price_version (TOCTOU) before any writes
             v_refs_and_snaps: list[tuple[Any, dict[str, Any], int]] = []
             for item in items:
                 v_ref = self.db.collection("variants").document(item["variant_id"])
                 v_snap = v_ref.get(transaction=txn)
                 v_data = v_snap.to_dict() or {}
+                if int(v_data.get("price_krw", -1)) != int(item["unit_price_krw"]) or int(
+                    v_data.get("price_version", -1)
+                ) != int(item.get("price_version", 1)):
+                    raise CheckoutError(
+                        "Catalog price or price_version changed concurrently (cart_hash mismatch)."
+                    )
                 stock_map = dict(v_data.get("stock_by_channel") or {})
                 avail = int(stock_map.get(channel_id, 0))
                 qty = int(item["quantity"])
