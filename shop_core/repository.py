@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import uuid
@@ -709,23 +710,46 @@ class FirestoreCommerceRepository:
         from google.cloud.firestore_v1.base_vector_query import DistanceMeasure
         from google.cloud.firestore_v1.vector import Vector
 
-        vec = query_vector or deterministic_embed_768(query)
         col = self.db.collection("products")
         q: Any = col
         if category_l1:
             q = q.where("category_l1", "==", category_l1.lower())
         if max_price_krw is not None:
             q = q.where("list_price_krw", "<=", int(max_price_krw))
-        vector_q = q.find_nearest(
-            vector_field="embedding_768",
-            query_vector=Vector(vec),
-            distance_measure=DistanceMeasure.COSINE,
-            limit=max(limit * 2, 10),
-            distance_result_field="vector_distance",
-        )
+
+        is_browse = not query.strip() or query.strip() == "구오글"
+        if is_browse and query_vector is None:
+            snaps = q.limit(max(limit * 2, 24)).get()
+        else:
+            vec = query_vector
+            if vec is None:
+                try:
+                    from google import genai
+                    from google.genai import types
+
+                    client = genai.Client(vertexai=True, project=self.project_id, location="us-central1")
+                    resp = client.models.embed_content(
+                        model="gemini-embedding-001",
+                        contents=query,
+                        config=types.EmbedContentConfig(output_dimensionality=768),
+                    )
+                    if resp.embeddings:
+                        vec = list(resp.embeddings[0].values)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("Live embedding fallback to deterministic_embed_768: %s", exc)
+                    vec = None
+            vec = vec or deterministic_embed_768(query)
+            snaps = q.find_nearest(
+                vector_field="embedding_768",
+                query_vector=Vector(vec),
+                distance_measure=DistanceMeasure.COSINE,
+                limit=max(limit * 2, 10),
+                distance_result_field="vector_distance",
+            ).get()
+
         results: list[dict[str, Any]] = []
         target_ch = channel_id or "own_app"
-        for snap in vector_q.get():
+        for snap in snaps:
             doc = snap.to_dict() or {}
             v_snaps = self.db.collection("variants").where("sku_id", "==", doc["sku_id"]).get()
             all_v = [vs.to_dict() for vs in v_snaps if vs.to_dict()]
