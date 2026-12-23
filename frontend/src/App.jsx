@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import ProductThumb from "./ProductThumb.jsx";
 
 const QUICK_PROMPTS = [
   "집들이 선물 5만원 이하 추천해줘",
@@ -527,17 +528,27 @@ export default function App() {
               return (
                 <article className="product-card" key={p.sku_id}>
                   <div>
-                    <div className="product-meta" style={{ marginBottom: 6 }}>
-                      <span className="badge badge-blue">{p.category_l1}</span>
+                    <ProductThumb
+                      categoryL1={p.category_l1}
+                      categoryL2={p.category_l2}
+                      isRecalled={p.is_recalled}
+                      giftWrap={p.gift_wrapping_available}
+                    />
+                    <div className="product-meta" style={{ marginBottom: 4 }}>
                       <span>★ {p.rating_avg}</span>
-                      {p.is_recalled && <span className="badge badge-warn">자발적 리콜 안내</span>}
+                      {p.monthly_sales_count > 0 && <span>월 {p.monthly_sales_count.toLocaleString("ko-KR")}+ 구매</span>}
                     </div>
                     <h3>{p.product_name}</h3>
-                    <div className="product-meta" style={{ marginTop: 4 }}>
-                      <span>{p.sku_id}</span>
+                    {p.specs_summary && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 3 }}>
+                        {p.specs_summary}
+                      </div>
+                    )}
+                    <div className="product-meta" style={{ marginTop: 6 }}>
                       <span className={`badge ${chStock > 0 ? "badge-green" : "badge-red"}`}>
                         {chStock > 0 ? `재고 ${chStock}` : "선택 채널 품절"}
                       </span>
+                      {p.shipping_badge && <span className="badge badge-blue">{p.shipping_badge}</span>}
                     </div>
                   </div>
                   <div className="price-row">

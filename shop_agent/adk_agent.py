@@ -144,11 +144,13 @@ def _run_deterministic_local(ctx: ShopToolContext, user_message: str) -> AgentTu
             mode="deterministic_local",
         )
 
-    # Scenario 5A: Partial return shipping deduction
-    if any(k in msg for k in ["부분 반품", "반품", "환불", "단순변심", "ORD-20260918-0002"]):
+    # Scenario 5A: Partial return shipping deduction (supports explicit ORD-* or latest order)
+    if any(k in msg for k in ["부분 반품", "반품", "환불", "단순변심", "ORD-"]):
         orders_res = tools["get_my_orders"]()
+        ord_match = re.search(r"ORD-[A-Z0-9-]+", msg, re.IGNORECASE)
+        req_ord_id = ord_match.group(0).upper() if ord_match else ""
         target_ord = next(
-            (o for o in orders_res.get("orders", []) if o["order_id"] == "ORD-20260918-0002"),
+            (o for o in orders_res.get("orders", []) if req_ord_id and o["order_id"] == req_ord_id),
             (orders_res.get("orders") or [None])[0],
         )
         if target_ord:

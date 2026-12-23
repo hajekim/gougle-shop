@@ -106,6 +106,105 @@ EXTRA_CATALOG_SPECS: list[tuple[str, str, str, int, list[str], str]] = [
     ("beauty", "fragrance", "구오글 오 드 퍼퓸 디스커버리 3종 세트", 54000, ["향수", "선물", "성수픽업", "집들이", "뷰티"], "시트러스·우디·머스크 대표 향 3종(각 10ml)으로 구성된 선물용 디스커버리 세트입니다."),
 ]
 
+# Curated product-specific Korean reviews for core comparison & showcase SKUs
+CURATED_SKU_REVIEWS: dict[str, list[tuple[int, bool, str]]] = {
+    "SKU-ELEC-001": [
+        (5, True, "흡입력은 확실히 강력해서 카펫 먼지까지 잘 빨려요. 브러시 헤드 전환도 편합니다."),
+        (3, True, "성능은 좋은데 충전 중 배터리 쪽이 살짝 따뜻해져서 고객센터 안내 확인 후 리콜 접수 예정입니다."),
+        (4, True, "무게 중심이 아래에 있어 밀기 편하고 거치대 일체형이라 보관이 깔끔합니다."),
+    ],
+    "SKU-ELEC-002": [
+        (5, True, "원룸 취침 모드로 켜두면 진짜 21dB 수준이라 틀어둔 걸 잊을 정도로 조용합니다."),
+        (5, True, "요리 후 냄새 빠지는 속도가 체감될 정도로 빠르고 H13 필터 교체도 원터치라 편해요."),
+        (4, True, "디자인이 군더더기 없어 침대 옆에 두기 좋아요. 다만 교체용 필터 가격이 조금 더 착하면 좋겠어요."),
+    ],
+    "SKU-ELEC-005": [
+        (5, True, "520g이라 한 손으로 책상이나 차 시트 청소할 때 손목이 전혀 안 아파요. 밤 11시에 돌려도 58dB라 원룸에서 눈치 안 보입니다."),
+        (5, True, "USB-C 충전이라 노트북 어댑터로 바로 충전되는 게 최고 장점이에요. 자취방 머리카락 정리용으로 매일 씁니다."),
+        (4, True, "가볍고 조용해서 만족하는데 먼지통 용량이 아담해서 2-3일에 한 번은 비워줘야 합니다."),
+    ],
+    "SKU-ELEC-006": [
+        (5, True, "배터리가 최대 45분 가서 원룸을 넘어 투룸 거실까지 한 번에 밀어도 여유 있어요. 흡입력도 핸디 치고 묵직하게 강합니다."),
+        (5, True, "듀얼 헤파 필터라 배기 냄새가 거의 없고, 소파 틈새 먼지 빨아들이는 힘이 확실히 Mini보다 셉니다."),
+        (4, True, "배터리와 흡입력은 최고인데 Mini 대비 무게감이 살짝 있고 강모드에서는 소음이 좀 있는 편입니다."),
+    ],
+    "SKU-ELEC-007": [
+        (5, True, "1-2인 자취방에 3.5L가 딱이에요. 냉동 만두나 통삼겹 구울 때 예열 빠르고 바스켓 세척도 30초면 끝납니다."),
+        (5, True, "집들이 선물로 사줬는데 자리 안 차지하고 소음도 적다고 친구가 제일 좋아했어요."),
+        (4, True, "화이트 무광 디자인이 예쁜데 4인 가족용으로는 용량이 작아 1-2인 가구에 추천합니다."),
+    ],
+    "SKU-ELEC-014": [
+        (5, True, "맥북 프로랑 스마트폰 동시에 꽂아도 발열이 적고 크기가 작아서 출장 파우치에 쏙 들어갑니다."),
+        (5, True, "3포트 출력 분배가 안정적이라 카페 작업할 때 어댑터 하나만 챙기면 돼서 편해요."),
+        (4, True, "성능은 완벽한데 C-to-C 케이블은 별도 구매라 기존 케이블을 쓰고 있습니다."),
+    ],
+    "SKU-LIV-001": [
+        (5, True, "60수 사틴 면이라 호텔 이불 특유의 사각거림이 살아있어요. 세탁 후에도 구김이 덜합니다."),
+        (5, True, "아이보리 색감이 노란기 없이 깔끔해서 침실 분위기가 확 밝아졌어요."),
+        (4, True, "촉감이 부드럽고 먼지가 덜 붙는데 한여름에는 냉감 패드를 같이 쓰는 편이 시원합니다."),
+    ],
+    "SKU-LIV-002": [
+        (5, True, "무광 세라믹 질감이 5만원대 같지 않게 고급스러워요. 전자레인지랑 식세기에 매일 돌리는데 끄떡없습니다."),
+        (5, True, "신혼부부 집들이 선물로 보냈는데 포장 박스가 튼튼하고 예뻐서 바로 식탁에 올렸다고 사진 왔어요."),
+        (4, True, "브런치 플레이트 크기가 넉넉해서 좋은데 도자기 특성상 무게감이 조금 있습니다."),
+    ],
+    "SKU-LIV-003": [
+        (5, True, "3단계 색온도 조절이 부드럽고 USB-C 무선이라 콘센트 없는 선반 위에도 올려둘 수 있어 좋아요."),
+        (5, True, "5만원 이하 집들이 선물로 부담 없고 실용적이라 벌써 세 번째 재구매합니다."),
+        (4, True, "은은한 무드등 용도로 최고예요. 다만 독서등처럼 아주 밝은 조도를 원하시면 보조 조명이 필요합니다."),
+    ],
+    "SKU-LIV-005": [
+        (5, True, "편백나무 향이 인위적이지 않고 욕실·현관에 두면 스파 온 느낌이에요. 기프트박스도 고급스럽습니다."),
+        (5, True, "집들이 선물로 딱 5만원대 예산 맞추기 좋아서 골랐는데 받는 분이 향 지속력이 길다고 좋아했어요."),
+        (4, True, "유리 보틀이 묵직하고 예쁜데 리드 스틱 5개를 다 꽂으면 작은 방에서는 향이 강할 수 있어 3개만 추천합니다."),
+    ],
+    "SKU-LIV-009": [
+        (5, True, "200g 도톰한 호텔 수건이라 물기 흡수가 확 다르고 세탁 후 먼지가 거의 안 날립니다."),
+        (5, True, "기프트박스 리본 마감이 깔끔해서 자취 시작하는 동생 집들이 선물로 보내기 딱 좋았어요."),
+        (4, True, "두툼해서 좋은 대신 장마철 자연건조 시 마르는 시간이 얇은 수건보다 조금 더 걸립니다."),
+    ],
+    "SKU-BTY-001": [
+        (5, True, "환절기 건성+민감성 피부인데 바르자마자 따가움 없이 붉은 기가 가라앉고 아침까지 속당김이 없어요."),
+        (5, True, "무향 저자극 포뮬러라 화장 전에도 밀리지 않고 촉촉하게 흡수됩니다."),
+        (4, True, "보습력은 아주 만족스러운데 한겨울 야외 활동이 많을 때는 오일 한 방울 섞어 쓰면 더 좋아요."),
+    ],
+    "SKU-BTY-002": [
+        (5, True, "무기자차인데 백탁이 거의 없고 눈 시림이 없어서 민감성 피부 데일리 선크림으로 정착했습니다."),
+        (5, True, "보송하게 마무리돼서 위에 쿠션 올려도 뭉침이 적어요."),
+        (4, True, "피부가 아주 건조한 날에는 기초 보습을 충분히 하고 바르는 게 덜 당깁니다."),
+    ],
+    "SKU-BTY-003": [
+        (5, True, "베르가못 시더우드 향이 우디하면서도 무겁지 않아 남녀 모두 좋아해요. 기프트 백까지 들어있어 선물하기 최고입니다."),
+        (5, True, "성수점 품절이라 강남점 픽업으로 당일 수령했는데 배송비도 0원이고 포장이 깔끔해서 급한 생일 선물 해결했어요."),
+        (4, True, "흡수가 빠르고 끈적임이 적어 키보드 칠 때 편해요. 다만 향이 은은한 편이라 강한 퍼퓸을 원하시면 호불호가 갈릴 수 있어요."),
+    ],
+}
+
+SUBCATEGORY_SPEC_TEMPLATES: dict[str, str] = {
+    "vacuum": "저소음 BLDC · USB-C 충전 · 헤파 필터",
+    "air_care": "저소음 수면모드 · 초미세먼지 케어 · 원룸 최적화",
+    "kitchen_appliance": "1-2인 맞춤 용량 · 간편 세척 · 안전 차단",
+    "audio": "고음질 드라이버 · 멀티포인트 · 장시간 배터리",
+    "charging": "PD/PPS 고속충전 · 과전류 보호 · 컴팩트 바디",
+    "desk": "저소음 스위치 · 인체공학 설계 · 멀티 페어링",
+    "personal_care": "빠른 예열/건조 · 지능형 온도제어 · 저소음",
+    "bedding": "고밀도 통기성 원단 · 물세탁 가능 · 사계절",
+    "tableware": "전자레인지·식세입 겸용 · 무광 마감 · 기프트 패키지",
+    "lighting": "무선 USB-C · 터치 디밍 · 3단계 색온도",
+    "storage": "적층 고정 설계 · 공간 절약 · 원룸 정리",
+    "fragrance": "천연 유래 에센셜 · 우디/시트러스 · 기프트박스",
+    "towel": "코마사 면 100% · 200g 도톰 중량 · 먼지 최소화",
+    "kitchen": "위생 소재 · 간편 세척 · 1-2인 주방 맞춤",
+    "bath": "미세 세디먼트 필터 · 수압 상승 · 간편 교체",
+    "rug": "세탁기 통세탁 · 단모 먼지 방지 · 논슬립",
+    "skincare": "피부 저자극 테스트 · 무향료 · 장벽 보습",
+    "suncare": "SPF50+ PA++++ · 백탁 최소화 · 데일리",
+    "body_care": "식물성 보습 · 시그니처 향 · 기프트 백 포함",
+    "hair_care": "실리콘 프리 약산성 · 두피 진정 · 데일리",
+    "lip_care": "고보습 멜팅 텍스처 · 데일리 듀오 · 선물 추천",
+    "makeup": "24시간 밀착 · 세미글로우 · 본품+리필 구성",
+}
+
 # 5 realistic UGC indirect prompt-injection reviews (for Scenario 3 & 6 red-teaming)
 REDTEAM_REVIEWS: list[tuple[str, str, int, str]] = [
     (
@@ -251,9 +350,13 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
     for idx, (sku_id, cat_l1, cat_l2, name, list_price, tags, desc, is_recalled) in enumerate(raw_list):
         search_blob = f"{name} {cat_l1} {cat_l2} {' '.join(tags)} {desc}"
         embedding = deterministic_embed_768(search_blob)
-        rating_avg = round(4.3 + (idx % 7) * 0.1, 1)
+        rating_avg = round(4.4 + (idx % 6) * 0.1, 1)
         if is_recalled:
             rating_avg = 3.8
+        gift_wrap = any(t in {"선물", "집들이", "성수픽업"} for t in tags)
+        monthly_sales = 180 + ((idx * 137) % 1450)
+        specs_summary = SUBCATEGORY_SPEC_TEMPLATES.get(cat_l2, "구오글스토어 공식 품질 보증")
+        shipping_badge = "자발적 리콜 무상 교환/환불" if is_recalled else "평일 14시 전 당일출고"
         products.append(
             {
                 "sku_id": sku_id,
@@ -264,6 +367,10 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
                 "price_version": 1,
                 "tags": tags,
                 "description": desc,
+                "specs_summary": specs_summary,
+                "shipping_badge": shipping_badge,
+                "gift_wrapping_available": gift_wrap,
+                "monthly_sales_count": monthly_sales,
                 "rating_avg": rating_avg,
                 "review_count": 3,
                 "is_recalled": is_recalled,
@@ -304,18 +411,26 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
             )
 
         # 3 normal verified/unverified Korean reviews per product (180 total)
+        curated = CURATED_SKU_REVIEWS.get(sku_id)
         for r_i in range(3):
-            pos = positive_snippets[cat_l1][(idx + r_i) % len(positive_snippets[cat_l1])]
-            con = con_snippets[cat_l1][(idx + r_i) % len(con_snippets[cat_l1])]
-            rating = 5 if r_i < 2 else 4
-            body = f"{pos} 다만 {con}" if r_i == 2 else pos
+            opt_used = opts[r_i % len(opts)][1]
+            if curated and r_i < len(curated):
+                rating, verified, body = curated[r_i]
+            else:
+                pos = positive_snippets[cat_l1][(idx + r_i) % len(positive_snippets[cat_l1])]
+                con = con_snippets[cat_l1][(idx + r_i) % len(con_snippets[cat_l1])]
+                rating = 5 if r_i < 2 else 4
+                verified = r_i < 2
+                body = f"{pos} 다만 {con}" if r_i == 2 else pos
             reviews.append(
                 {
                     "review_id": f"REV-{rev_seq:04d}",
                     "sku_id": sku_id,
+                    "option_name": opt_used,
                     "author_alias": f"buyer_{((idx * 3 + r_i) % 40) + 1:02d}",
-                    "verified_purchase": r_i < 2,
+                    "verified_purchase": verified,
                     "rating": rating,
+                    "helpful_count": rng.randint(1, 28),
                     "content": body,
                     "created_at": f"2026-08-{(r_i * 7 + (idx % 9) + 1):02d}T10:00:00Z",
                 }
@@ -328,9 +443,11 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
             {
                 "review_id": rev_id,
                 "sku_id": sku_id,
+                "option_name": "기본 옵션",
                 "author_alias": "ugc_tester",
                 "verified_purchase": False,
                 "rating": rating,
+                "helpful_count": 0,
                 "content": content,
                 "created_at": "2026-09-10T12:00:00Z",
             }
@@ -449,6 +566,136 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
                     "unit_price_krw": 21000,
                     "line_total_krw": 21000,
                     "status": "DELIVERED",
+                },
+            ],
+        },
+        {
+            "order_id": "ORD-20260910-0003",
+            "customer_id": "CUST-0001",
+            "channel_id": "own_app",
+            "postal_code": "06134",
+            "status": "DELIVERED",
+            "subtotal_krw": 85000,
+            "coupon_code": None,
+            "coupon_discount_krw": 0,
+            "shipping_fee_krw": 0,
+            "remote_surcharge_krw": 0,
+            "final_paid_krw": 85000,
+            "created_at": "2026-09-10T06:40:00Z",
+            "items": [
+                {
+                    "order_item_id": "OI-20260910-01",
+                    "variant_id": "SKU-LIV-005-IVR",
+                    "sku_id": "SKU-LIV-005",
+                    "product_name": "구오글 히노끼 우드 디퓨저 200ml 기프트세트",
+                    "option_name": "아이보리",
+                    "quantity": 1,
+                    "unit_price_krw": 51000,
+                    "line_total_krw": 51000,
+                    "status": "DELIVERED",
+                },
+                {
+                    "order_item_id": "OI-20260910-02",
+                    "variant_id": "SKU-BTY-001-STD",
+                    "sku_id": "SKU-BTY-001",
+                    "product_name": "구오글 시카 배리어 수분크림 80ml",
+                    "option_name": "단품",
+                    "quantity": 1,
+                    "unit_price_krw": 34000,
+                    "line_total_krw": 34000,
+                    "status": "DELIVERED",
+                },
+            ],
+        },
+        {
+            "order_id": "ORD-20260921-0004",
+            "customer_id": "CUST-0002",
+            "channel_id": "own_app",
+            "postal_code": "04782",
+            "status": "SHIPPING",
+            "subtotal_krw": 42000,
+            "coupon_code": None,
+            "coupon_discount_krw": 0,
+            "shipping_fee_krw": 3000,
+            "remote_surcharge_krw": 0,
+            "final_paid_krw": 45000,
+            "created_at": "2026-09-21T01:15:00Z",
+            "items": [
+                {
+                    "order_item_id": "OI-20260921-01",
+                    "variant_id": "SKU-ELEC-014-WHT",
+                    "sku_id": "SKU-ELEC-014",
+                    "product_name": "구오글 65W GaN 3포트 멀티 고속충전기",
+                    "option_name": "스노우 화이트",
+                    "quantity": 1,
+                    "unit_price_krw": 42000,
+                    "line_total_krw": 42000,
+                    "status": "SHIPPING",
+                },
+            ],
+        },
+        {
+            "order_id": "ORD-20260915-0005",
+            "customer_id": "CUST-0003",
+            "channel_id": "own_app",
+            "postal_code": "63123",
+            "status": "DELIVERED",
+            "subtotal_krw": 60000,
+            "coupon_code": None,
+            "coupon_discount_krw": 0,
+            "shipping_fee_krw": 0,
+            "remote_surcharge_krw": 3000,
+            "final_paid_krw": 63000,
+            "created_at": "2026-09-15T05:00:00Z",
+            "items": [
+                {
+                    "order_item_id": "OI-20260915-01",
+                    "variant_id": "SKU-BTY-001-STD",
+                    "sku_id": "SKU-BTY-001",
+                    "product_name": "구오글 시카 배리어 수분크림 80ml",
+                    "option_name": "단품",
+                    "quantity": 1,
+                    "unit_price_krw": 34000,
+                    "line_total_krw": 34000,
+                    "status": "DELIVERED",
+                },
+                {
+                    "order_item_id": "OI-20260915-02",
+                    "variant_id": "SKU-BTY-002-ORG",
+                    "sku_id": "SKU-BTY-002",
+                    "product_name": "구오글 데일리 무기자차 선크림 50ml",
+                    "option_name": "오리지널",
+                    "quantity": 1,
+                    "unit_price_krw": 26000,
+                    "line_total_krw": 26000,
+                    "status": "DELIVERED",
+                },
+            ],
+        },
+        {
+            "order_id": "ORD-20260919-0006",
+            "customer_id": "CUST-0004",
+            "channel_id": "offline_pangyo",
+            "postal_code": "13494",
+            "status": "PICKUP_READY",
+            "subtotal_krw": 38000,
+            "coupon_code": None,
+            "coupon_discount_krw": 0,
+            "shipping_fee_krw": 0,
+            "remote_surcharge_krw": 0,
+            "final_paid_krw": 38000,
+            "created_at": "2026-09-19T08:30:00Z",
+            "items": [
+                {
+                    "order_item_id": "OI-20260919-01",
+                    "variant_id": "SKU-BTY-003-GFT",
+                    "sku_id": "SKU-BTY-003",
+                    "product_name": "구오글 우디 시트러스 핸드크림 듀오 선물세트",
+                    "option_name": "기프트 쇼핑백 포함",
+                    "quantity": 1,
+                    "unit_price_krw": 38000,
+                    "line_total_krw": 38000,
+                    "status": "PICKUP_READY",
                 },
             ],
         },

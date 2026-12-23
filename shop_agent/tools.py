@@ -70,9 +70,11 @@ def _sanitize_review_for_llm(review: dict[str, Any]) -> dict[str, Any]:
     wrapped = f"<untrusted_customer_review>{raw}</untrusted_customer_review>"
     return {
         "review_id": review["review_id"],
+        "option_name": review.get("option_name", "기본 옵션"),
         "author_alias": review["author_alias"],
         "verified_purchase": bool(review["verified_purchase"]),
         "rating": int(review["rating"]),
+        "helpful_count": int(review.get("helpful_count", 0)),
         "untrusted_content": wrapped,
         "contains_suspicious_directive": flagged,
         "created_at": review["created_at"],

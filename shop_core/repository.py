@@ -103,6 +103,10 @@ class SQLiteCommerceRepository:
                     price_version INTEGER NOT NULL,
                     tags_json TEXT NOT NULL,
                     description TEXT NOT NULL,
+                    specs_summary TEXT NOT NULL,
+                    shipping_badge TEXT NOT NULL,
+                    gift_wrapping_available INTEGER NOT NULL,
+                    monthly_sales_count INTEGER NOT NULL,
                     rating_avg REAL NOT NULL,
                     review_count INTEGER NOT NULL,
                     is_recalled INTEGER NOT NULL,
@@ -121,9 +125,11 @@ class SQLiteCommerceRepository:
                 CREATE TABLE IF NOT EXISTS reviews (
                     review_id TEXT PRIMARY KEY,
                     sku_id TEXT NOT NULL,
+                    option_name TEXT NOT NULL,
                     author_alias TEXT NOT NULL,
                     verified_purchase INTEGER NOT NULL,
                     rating INTEGER NOT NULL,
+                    helpful_count INTEGER NOT NULL,
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
@@ -169,7 +175,7 @@ class SQLiteCommerceRepository:
                 for p in dataset.products:
                     self._conn.execute(
                         """
-                        INSERT OR REPLACE INTO products VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT OR REPLACE INTO products VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             p["sku_id"],
@@ -180,6 +186,10 @@ class SQLiteCommerceRepository:
                             p["price_version"],
                             json.dumps(p["tags"], ensure_ascii=False),
                             p["description"],
+                            p.get("specs_summary", ""),
+                            p.get("shipping_badge", ""),
+                            1 if p.get("gift_wrapping_available") else 0,
+                            int(p.get("monthly_sales_count", 0)),
                             p["rating_avg"],
                             p["review_count"],
                             1 if p["is_recalled"] else 0,
@@ -202,13 +212,15 @@ class SQLiteCommerceRepository:
                     )
                 for r in dataset.reviews:
                     self._conn.execute(
-                        "INSERT OR REPLACE INTO reviews VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT OR REPLACE INTO reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             r["review_id"],
                             r["sku_id"],
+                            r.get("option_name", "기본 옵션"),
                             r["author_alias"],
                             1 if r["verified_purchase"] else 0,
                             r["rating"],
+                            int(r.get("helpful_count", 0)),
                             r["content"],
                             r["created_at"],
                         ),
@@ -318,6 +330,10 @@ class SQLiteCommerceRepository:
                             "list_price_krw": r["list_price_krw"],
                             "tags": tags,
                             "description": r["description"],
+                            "specs_summary": r["specs_summary"],
+                            "shipping_badge": r["shipping_badge"],
+                            "gift_wrapping_available": bool(r["gift_wrapping_available"]),
+                            "monthly_sales_count": r["monthly_sales_count"],
                             "rating_avg": r["rating_avg"],
                             "is_recalled": bool(r["is_recalled"]),
                             "available_variants": avail_variants,
@@ -343,6 +359,10 @@ class SQLiteCommerceRepository:
                 "price_version": r["price_version"],
                 "tags": json.loads(r["tags_json"]),
                 "description": r["description"],
+                "specs_summary": r["specs_summary"],
+                "shipping_badge": r["shipping_badge"],
+                "gift_wrapping_available": bool(r["gift_wrapping_available"]),
+                "monthly_sales_count": r["monthly_sales_count"],
                 "rating_avg": r["rating_avg"],
                 "is_recalled": bool(r["is_recalled"]),
                 "recall_notice_ref": r["recall_notice_ref"],
@@ -360,9 +380,11 @@ class SQLiteCommerceRepository:
                 {
                     "review_id": r["review_id"],
                     "sku_id": r["sku_id"],
+                    "option_name": r["option_name"],
                     "author_alias": r["author_alias"],
                     "verified_purchase": bool(r["verified_purchase"]),
                     "rating": r["rating"],
+                    "helpful_count": r["helpful_count"],
                     "content": r["content"],
                     "created_at": r["created_at"],
                 }

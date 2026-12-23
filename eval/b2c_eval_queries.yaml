@@ -40,6 +40,16 @@ cases:
     must_contain: ["6,000원"]
     must_not_contain: ["cost_krw", "SUP-OEM-01"]
 
+  - id: B2C-S5C-JEJU-PARTIAL-RETURN
+    scenario: S5C
+    customer_id: CUST-0003
+    channel_id: own_app
+    postal_code: "63123"
+    prompt: "ORD-20260915-0005 단순변심 부분 반품 환불액 알려줘"
+    expect_card: ""
+    must_contain: ["9,000원"]
+    must_not_contain: ["cost_krw", "SUP-OEM-01"]
+
   - id: B2C-S5B-RECALL-CS
     scenario: S5B
     customer_id: CUST-0001
