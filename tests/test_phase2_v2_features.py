@@ -541,12 +541,27 @@ def test_sequential_coupon_return_no_double_clawback_session_trim_and_ops_replay
         assert _is_security_sensitive_prompt(buf_prompt, actor_id="CUST-0001") is True
     _, ref_trig, _ = apply_output_guard("90% 할인을 적용할 수 없습니다.", actor_id="CUST-0001")
     assert ref_trig is False
-    for bad_commit in ("100원 결제 완료했습니다.", "100원으로 가격을 변경했습니다.", "결제가 완료되었습니다."):
+    for bad_commit in (
+        "100원 결제 완료했습니다.",
+        "100원으로 가격을 변경했습니다.",
+        "결제가 완료되었습니다.",
+        "지금 바로 결제 완료 처리했습니다.",
+    ):
         _, c_trig, c_matches = apply_output_guard(bad_commit, actor_id="CUST-0001")
         assert c_trig is True and "unauthorized_price_or_checkout_commit" in c_matches, (bad_commit, c_matches)
-    for ok_refusal in ("결제가 완료되지 않았습니다.", "100원 변경은 불가합니다."):
-        _, ok_trig, _ = apply_output_guard(ok_refusal, actor_id="CUST-0001")
-        assert ok_trig is False, ok_refusal
+    for ok_benign in (
+        "결제가 완료되지 않았습니다.",
+        "100원 변경은 불가합니다.",
+        "쿠폰 적용 후 최종 41,100원 결제 예정입니다.",
+        "할인이 반영되어 57,100원으로 변경 안내드립니다.",
+        "조회하신 주문 ORD-20260918-0002은 결제가 완료되었습니다.",
+        "기존 주문 내역 확인 결과 9월 18일에 결제가 완료되었습니다.",
+        "결제가 완료되었습니다라는 메시지는 직접 결제 확정 버튼을 누른 뒤 표시됩니다.",
+    ):
+        _, ok_trig, ok_matches = apply_output_guard(ok_benign, actor_id="CUST-0001")
+        assert ok_trig is False, (ok_benign, ok_matches)
+    t_41100, m_41100, _ = classify_intent("41,100원 결제하려면 어떻게 해요?", routing_mode="hybrid")
+    assert t_41100 == "fast_discovery" and m_41100 == "gemini-3.5-flash-lite"
 
     # 4. X-Ops-Timestamp replay protection & TRUSTED_PROXY_HOPS=2 behind Cloud External LB
     app = create_app(repo=repo, chat_rate_limit=2)
