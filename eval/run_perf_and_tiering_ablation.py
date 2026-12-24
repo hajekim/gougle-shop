@@ -1,11 +1,15 @@
-"""Experiment 4: Latency, Streaming TTFT, Thinking Level, 2-Tier LangGraph Routing, 5-Turn Checkpointer & Unit Economics.
+"""Experiment 4: Latency, Streaming TTFT, Thinking Level, 2-Tier LangGraph Routing, Gemini 4/Helium Comparison, 5-Turn Checkpointer & Unit Economics.
 
-Benchmarks 5 live Vertex AI profiles on Seoul Firestore (`gougle-shop`) using LangChain + LangGraph:
+Benchmarks 9 live Vertex AI profiles on Seoul Firestore (`gougle-shop`) using LangChain + LangGraph:
   1. gemini-3.8-flash (buffered, default thinking) -> baseline
   2. gemini-3.8-flash (SSE streaming, thinking_level=low)
   3. gemini-3.8-flash (SSE streaming, thinking_budget=0)
   4. gemini-3.5-flash-lite (SSE streaming)
-  5. hybrid_router_langgraph (SSE streaming, intent_router: 3.5-flash-lite + 3.8-flash low)
+  5. gemini-4-hydrogen (SSE streaming, thinking_level=low)
+  6. gemini-helium (SSE streaming, thinking_level=low)
+  7. gemini-helium (SSE streaming, thinking_level=minimal)
+  8. hybrid_router_langgraph (SSE streaming, intent_router: 3.5-flash-lite + 3.8-flash low)
+  9. hybrid_router_helium (SSE streaming, intent_router: 3.5-flash-lite + gemini-helium low)
 
 Also verifies a 5-turn cross-instance persistent `FirestoreCheckpointSaver` shopping journey and
 computes empirical monthly B2C Unit Economics (100K DAU / 1M actions/month) under both 2026
@@ -41,10 +45,14 @@ RESULTS_DIR = Path(__file__).resolve().parent / "results"
 PRICING_2026_USD_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (0.75, 3.75),
     "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
 }
 PRICING_2027_USD_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (1.50, 7.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
 }
 
 BENCH_CASES: list[dict[str, Any]] = [
@@ -288,7 +296,10 @@ def compute_unit_economics(profile_summaries: dict[str, Any]) -> dict[str, Any]:
             "multiturn_prompt_multiplier": multiturn_prompt_multiplier,
             "pure_llm_infra_monthly_usd": pure_infra_usd,
             "dual_lane_infra_monthly_usd": dual_infra_usd,
-            "pricing_note": "Official Vertex AI 2026 intro ($0.75/$3.75 for 3.8-flash) vs 2027 standard ($1.50/$7.50); 3.5-flash-lite ($0.30/$2.50 global).",
+            "pricing_note": (
+                "Official Vertex AI Global PayGo: 3.8-flash 2026 intro ($0.75/$3.75) vs 2027 standard ($1.50/$7.50); "
+                "3.5-flash-lite ($0.30/$2.50); gemini-4-hydrogen & gemini-helium ($1.50/$7.50 in both 2026 and 2027)."
+            ),
         },
         "scenarios": scenarios,
     }
@@ -300,17 +311,23 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
     repo = FirestoreCommerceRepository(project_id=project_id, database=database)
     policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
 
-    # (profile_name, routing_mode, model_override, streaming, thinking_budget, thinking_level)
-    profiles: list[tuple[str, Literal["hybrid", "single"], str | None, bool, int | None, str | None]] = [
-        ("gemini-3.8-flash_buffered_default", "single", "gemini-3.8-flash", False, None, ""),
-        ("gemini-3.8-flash_sse_low", "single", "gemini-3.8-flash", True, None, "low"),
-        ("gemini-3.8-flash_sse_budget0", "single", "gemini-3.8-flash", True, 0, None),
-        ("gemini-3.5-flash-lite_sse", "single", "gemini-3.5-flash-lite", True, None, ""),
-        ("hybrid_router_langgraph", "hybrid", None, True, None, "low"),
+    # (profile_name, routing_mode, model_override, complex_model_override, streaming, thinking_budget, thinking_level)
+    profiles: list[
+        tuple[str, Literal["hybrid", "single"], str | None, str | None, bool, int | None, str | None]
+    ] = [
+        ("gemini-3.8-flash_buffered_default", "single", "gemini-3.8-flash", None, False, None, ""),
+        ("gemini-3.8-flash_sse_low", "single", "gemini-3.8-flash", None, True, None, "low"),
+        ("gemini-3.8-flash_sse_budget0", "single", "gemini-3.8-flash", None, True, 0, None),
+        ("gemini-3.5-flash-lite_sse", "single", "gemini-3.5-flash-lite", None, True, None, ""),
+        ("gemini-4-hydrogen_sse_low", "single", "gemini-4-hydrogen", None, True, None, "low"),
+        ("gemini-helium_sse_low", "single", "gemini-helium", None, True, None, "low"),
+        ("gemini-helium_sse_minimal", "single", "gemini-helium", None, True, None, "minimal"),
+        ("hybrid_router_langgraph", "hybrid", None, "gemini-3.8-flash", True, None, "low"),
+        ("hybrid_router_helium", "hybrid", None, "gemini-helium", True, None, "low"),
     ]
 
     profile_summaries: dict[str, Any] = {}
-    for pname, r_mode, m_override, streaming, t_budget, t_level in profiles:
+    for pname, r_mode, m_override, complex_override, streaming, t_budget, t_level in profiles:
         case_rows: list[dict[str, Any]] = []
         first_fb_list: list[float] = []
         ttft_list: list[float] = []
@@ -349,6 +366,7 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
                 session_id=f"exp4-{pname}-{case['id']}-{uuid.uuid4().hex[:6]}",
                 allow_fallback=False,
                 model_override=m_override,
+                complex_model_override=complex_override,
                 routing_mode=r_mode,
                 thinking_budget=t_budget,
                 thinking_level=t_level,
@@ -420,7 +438,7 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
         cost_2027 = round(cost_2027_sum, 6)
         profile_summaries[pname] = {
             "routing_mode": r_mode,
-            "model": m_override or "hybrid(3.5-flash-lite + 3.8-flash)",
+            "model": m_override or f"hybrid(3.5-flash-lite + {complex_override or 'gemini-3.8-flash'})",
             "route_counts": route_counts,
             "streaming": streaming,
             "thinking_budget": t_budget,

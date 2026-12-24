@@ -43,7 +43,8 @@ RESULTS_DIR = REPO_ROOT / "eval" / "results"
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (0.75, 3.75),
     "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-4-hydrogen": (1.25, 10.00),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
 }
 
 

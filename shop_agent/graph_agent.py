@@ -489,6 +489,7 @@ async def _stream_live_langgraph(
     session_id: str,
     *,
     model_override: str | None = None,
+    complex_model_override: str | None = None,
     routing_mode: Literal["hybrid", "single"] | None = None,
     thinking_budget: int | None = None,
     thinking_level: str | None = None,
@@ -506,7 +507,7 @@ async def _stream_live_langgraph(
 
     eff_routing = routing_mode or resolve_routing_mode()
     eff_fast_model = resolve_fast_model_id()
-    eff_complex_model = resolve_model_id()
+    eff_complex_model = resolve_model_id(complex_model_override)
     eff_thinking = resolve_thinking_level(thinking_level) if thinking_budget is None else None
     lc_tools = tools_override if tools_override is not None else build_langchain_tools(ctx)
     checkpointer, is_persistent = _get_checkpointer(ctx, override=checkpointer_override)
@@ -922,6 +923,7 @@ async def stream_shopping_turn(
     *,
     allow_fallback: bool = True,
     model_override: str | None = None,
+    complex_model_override: str | None = None,
     routing_mode: Literal["hybrid", "single"] | None = None,
     thinking_budget: int | None = None,
     thinking_level: str | None = None,
@@ -941,6 +943,7 @@ async def stream_shopping_turn(
                 user_message,
                 session_id,
                 model_override=model_override,
+                complex_model_override=complex_model_override,
                 routing_mode=routing_mode,
                 thinking_budget=thinking_budget,
                 thinking_level=thinking_level,
@@ -992,6 +995,7 @@ async def run_shopping_turn(
     *,
     allow_fallback: bool = True,
     model_override: str | None = None,
+    complex_model_override: str | None = None,
     routing_mode: Literal["hybrid", "single"] | None = None,
     thinking_budget: int | None = None,
     thinking_level: str | None = None,
@@ -1009,6 +1013,7 @@ async def run_shopping_turn(
         session_id,
         allow_fallback=allow_fallback,
         model_override=model_override,
+        complex_model_override=complex_model_override,
         routing_mode=routing_mode,
         thinking_budget=thinking_budget,
         thinking_level=thinking_level,
