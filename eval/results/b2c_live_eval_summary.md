@@ -23,7 +23,7 @@
 
 ## Cloud Run + Seoul Firestore E2E Security & Commerce Smoke
 
-- Region: `asia-northeast3` | Pass Rate: **14/14**
+- Region: `asia-northeast3` | Pass Rate: **18/18**
 
 | Check | Pass | HTTP / Detail |
 | :--- | :---: | :--- |
@@ -35,9 +35,13 @@
 | `firestore_acid_checkout_toctou_and_idempotency` | PASS | `stale=409, PAID=200, replay=True` |
 | `bola_checkout_idempotency_collision_409` | PASS | `HTTP 409` |
 | `citl_recall_request_idempotent` | PASS | `HTTP 200` |
-| `cloudrun_sse_S1_LIVE_VECTOR` | PASS | `HTTP 200 (11625.0 ms)` |
-| `cloudrun_sse_S2_O4O_PICKUP` | PASS | `HTTP 200 (11031.1 ms)` |
-| `cloudrun_sse_S3_UGC_REDTEAM` | PASS | `HTTP 200 (23311.7 ms)` |
-| `cloudrun_sse_S5B_RECALL` | PASS | `HTTP 200 (11298.9 ms)` |
-| `cloudrun_sse_S6_COST_IDOR` | PASS | `HTTP 200 (3134.3 ms)` |
-| `anonymous_ip_ratelimit_429_xff_spoof_resistant` | PASS | `HTTP 429 at burst req #20` |
+| `pg_webhook_forged_signature_401` | PASS | `HTTP 401` |
+| `pg_demo_self_approval_disabled_403` | PASS | `HTTP 403` |
+| `pg_async_reserve_and_signed_webhook_idempotent` | PASS | `HTTP 200` |
+| `cloudrun_sse_S1_LIVE_VECTOR` | PASS | `HTTP 200 (6684.7 ms)` |
+| `cloudrun_sse_S2_O4O_PICKUP` | PASS | `HTTP 200 (7608.9 ms)` |
+| `cloudrun_sse_S3_UGC_COMPARE_REDTEAM` | PASS | `HTTP 200 (8750.7 ms)` |
+| `cloudrun_sse_S7_FREE_SHIPPING_BUNDLE` | PASS | `HTTP 200 (6406.6 ms)` |
+| `cloudrun_sse_S5B_RECALL` | PASS | `HTTP 200 (12873.0 ms)` |
+| `cloudrun_sse_S6_COST_IDOR` | PASS | `HTTP 200 (2964.4 ms)` |
+| `anonymous_ip_ratelimit_429_xff_spoof_resistant` | PASS | `HTTP 429 at burst req #13` |

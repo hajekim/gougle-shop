@@ -1,6 +1,6 @@
 [project]
 name = "gougle-shop"
-version = "0.1.0"
+version = "0.2.0"
 description = "GuogleStore B2C Customer-Facing AI Shopping Agent (Google ADK, Typed SSE Generative UI, Hybrid Search, Zero-Trust Checkout, Firestore/SQLite)"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"

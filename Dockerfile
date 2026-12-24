@@ -20,7 +20,8 @@ COPY shop_api ./shop_api
 COPY okf_customer_bundle ./okf_customer_bundle
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir . && useradd -m -u 10001 appuser
+USER appuser
 
 EXPOSE 8080
 CMD ["sh", "-c", "uvicorn shop_api.app:app --host 0.0.0.0 --port ${PORT:-8080}"]

@@ -295,8 +295,12 @@ def test_p0_security_regressions_bola_idempotency_ip_ratelimit_chunked_413_and_r
     )
     assert shipping_ret.status_code == 400
 
+    # Recalled SKU-ELEC-001 must be blocked from new cart additions
+    recalled_add = client.post("/api/cart/items", headers=h1, json={"variant_id": "SKU-ELEC-001-WHT", "quantity": 1})
+    assert recalled_add.status_code == 400
+
     # End-to-end write-side coupon restoration: checkout consumes coupon -> full return unlocks it
-    add_c = client.post("/api/cart/items", headers=h1, json={"variant_id": "SKU-ELEC-001-WHT", "quantity": 1})
+    add_c = client.post("/api/cart/items", headers=h1, json={"variant_id": "SKU-LIV-003-IVR", "quantity": 1})
     q_c = add_c.json()["quote"]
     used_code = q_c["coupon_code"]
     assert used_code is not None
@@ -309,9 +313,10 @@ def test_p0_security_regressions_bola_idempotency_ip_ratelimit_chunked_413_and_r
     unlock_r = client.post(
         "/api/returns/request",
         headers=h1,
-        json={"order_id": chk_c["order_id"], "order_item_id": chk_c["items"][0]["order_item_id"], "reason": "recall"},
+        json={"order_id": chk_c["order_id"], "order_item_id": chk_c["items"][0]["order_item_id"], "reason": "change_of_mind"},
     )
     assert unlock_r.status_code == 200
+    assert unlock_r.json()["return_request"]["coupon_unlocked"] is True
     assert any(c["coupon_code"] == used_code for c in repo.list_available_coupons("CUST-0001"))
 
     bola_ret = client.post(
@@ -331,7 +336,9 @@ def test_p0_security_regressions_bola_idempotency_ip_ratelimit_chunked_413_and_r
     lip_quote = tools["quote_my_return"]("ORD-20260918-0002", reason="change_of_mind", sku_id="SKU-BTY-018")
     assert lip_quote["sku_id"] == "SKU-BTY-018"
     assert lip_quote["return_item_total_krw"] == 21_000
-    assert lip_quote["net_refund_krw"] == 15_000
+    # Prior return on OI-20260918-01 already clawed back initial shipping, so only 3,000 KRW return pickup applies
+    assert lip_quote["return_shipping_deduction_krw"] == 3_000
+    assert lip_quote["net_refund_krw"] == 18_000
 
     for sku in ("SKU-ELEC-005", "SKU-ELEC-006", "SKU-LIV-005", "SKU-BTY-001", "SKU-ELEC-001"):
         tools["get_verified_reviews"](sku, verified_only=True)

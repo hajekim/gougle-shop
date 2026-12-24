@@ -18,10 +18,13 @@ REMOTE_SURCHARGE_KRW = 3_000
 KST = timezone(timedelta(hours=9))
 
 
+REMOTE_POSTAL_PREFIXES = ("63", "402", "231", "588")
+
+
 def is_remote_postal_code(postal_code: str) -> bool:
-    """Return True for Jeju (63xxx) or designated remote island postal codes."""
+    """Return True for Jeju (63xxx), Ulleungdo (402xx), Ongjin (231xx), or Sinan (588xx)."""
     cleaned = postal_code.strip()
-    return cleaned.startswith("63")
+    return cleaned.startswith(REMOTE_POSTAL_PREFIXES)
 
 
 def compute_shipping_fees(
@@ -198,6 +201,8 @@ class ReturnRefundQuote:
     coupon_restored: bool
     policy_ref: str
     reason_summary: str
+    coupon_clawed_back_krw: int = 0
+    initial_shipping_clawed_back: bool = False
 
 
 def calculate_return_refund(
@@ -207,19 +212,26 @@ def calculate_return_refund(
     reason: str,
     is_recalled_sku: bool = False,
     coupon: dict[str, Any] | None = None,
+    prior_returned_item_ids: list[str] | None = None,
+    prior_shipping_deducted_krw: int = 0,
+    prior_initial_shipping_clawed_back: bool | None = None,
+    prior_coupon_clawed_back_krw: int = 0,
+    prior_refunded_krw: int = 0,
 ) -> ReturnRefundQuote:
     """Compute exact Korean e-commerce partial/full return shipping deduction and coupon reconciliation."""
     items = order.get("items") or []
-    selected_ids = set(return_item_ids)
+    prior_ids = set(prior_returned_item_ids or [])
+    selected_ids = set(return_item_ids) - prior_ids
     selected = [i for i in items if i["order_item_id"] in selected_ids]
     if not selected:
-        raise ValueError("At least one valid order_item_id is required.")
+        raise ValueError("At least one valid unreturned order_item_id is required.")
 
+    all_returned_ids = selected_ids | prior_ids
     return_total = sum(int(i["line_total_krw"]) for i in selected)
     remaining_total = sum(
-        int(i["line_total_krw"]) for i in items if i["order_item_id"] not in selected_ids
+        int(i["line_total_krw"]) for i in items if i["order_item_id"] not in all_returned_ids
     )
-    order_subtotal = return_total + remaining_total
+    order_subtotal = sum(int(i["line_total_krw"]) for i in items)
     is_full_return = remaining_total == 0
     is_fault_or_recall = is_recalled_sku or reason in {"defective", "wrong_item"}
 
@@ -235,19 +247,25 @@ def calculate_return_refund(
             )
         ),
     )
+    remaining_refundable = max(0, final_paid - max(0, int(prior_refunded_krw)))
+    remaining_coupon_to_deduct = max(0, coupon_discount - max(0, int(prior_coupon_clawed_back_krw)))
+    coupon_clawed_back = 0
 
-    if is_full_return:
-        merchandise_paid = max(0, min(final_paid, order_subtotal - coupon_discount))
-    elif coupon_discount > 0 and order_subtotal > 0:
+    if is_full_return and not prior_ids:
+        coupon_clawed_back = remaining_coupon_to_deduct
+        merchandise_paid = max(0, min(remaining_refundable, order_subtotal - coupon_clawed_back))
+    elif remaining_coupon_to_deduct > 0 and order_subtotal > 0:
         cat_filter = (coupon or {}).get("category_l1")
         if cat_filter:
             eligible_selected = [i for i in selected if i.get("category_l1") == cat_filter]
             eligible_remaining = [
-                i for i in items if i["order_item_id"] not in selected_ids and i.get("category_l1") == cat_filter
+                i for i in items if i["order_item_id"] not in all_returned_ids and i.get("category_l1") == cat_filter
             ]
             eligible_ret_total = sum(int(i["line_total_krw"]) for i in eligible_selected)
             eligible_rem_total = sum(int(i["line_total_krw"]) for i in eligible_remaining)
-            eligible_order_total = eligible_ret_total + eligible_rem_total
+            eligible_order_total = sum(
+                int(i["line_total_krw"]) for i in items if i.get("category_l1") == cat_filter
+            )
         else:
             eligible_ret_total = return_total
             eligible_rem_total = remaining_total
@@ -257,14 +275,21 @@ def calculate_return_refund(
         if eligible_ret_total == 0:
             merchandise_paid = return_total
         elif min_order_krw > 0 and eligible_rem_total < min_order_krw:
-            merchandise_paid = max(0, return_total - coupon_discount)
+            coupon_clawed_back = remaining_coupon_to_deduct
+            merchandise_paid = max(0, return_total - coupon_clawed_back)
         elif eligible_order_total > 0:
-            prorated_disc = (coupon_discount * eligible_ret_total) // eligible_order_total
-            merchandise_paid = max(0, return_total - prorated_disc)
+            prorated_disc = min(
+                remaining_coupon_to_deduct,
+                (coupon_discount * eligible_ret_total) // eligible_order_total,
+            )
+            coupon_clawed_back = prorated_disc
+            merchandise_paid = max(0, return_total - coupon_clawed_back)
         else:
             merchandise_paid = return_total
     else:
         merchandise_paid = return_total
+
+    will_restore_coupon = is_full_return and bool(order.get("coupon_code"))
 
     if is_fault_or_recall:
         policy = (
@@ -272,22 +297,39 @@ def calculate_return_refund(
             if is_recalled_sku
             else "policies/returns-and-partial-refund.md"
         )
-        refund_amt = final_paid if is_full_return else min(merchandise_paid, final_paid)
+        refund_amt = (
+            remaining_refundable
+            if (is_full_return and not prior_ids)
+            else min(merchandise_paid, remaining_refundable)
+        )
+        summary = (
+            "리콜/불량 사유로 반품 배송비 0원(무료) 및 쿠폰 복원 대상입니다."
+            if will_restore_coupon
+            else "리콜/불량 사유로 반품 배송비 0원(무료) 정산 대상입니다."
+        )
         return ReturnRefundQuote(
             return_item_total_krw=return_total,
             return_shipping_deduction_krw=0,
             net_refund_krw=refund_amt,
-            coupon_restored=is_full_return and bool(order.get("coupon_code")),
+            coupon_restored=will_restore_coupon,
             policy_ref=policy,
-            reason_summary="리콜/불량 사유로 반품 배송비 0원(무료) 및 쿠폰 복원 대상입니다.",
+            reason_summary=summary,
+            coupon_clawed_back_krw=coupon_clawed_back,
         )
 
     remote_extra = REMOTE_SURCHARGE_KRW if is_remote_postal_code(str(order.get("postal_code", ""))) else 0
     orig_had_free_shipping = orig_shipping == 0 and not str(
         order.get("channel_id", "")
     ).startswith("offline_")
+    if prior_initial_shipping_clawed_back is not None:
+        prior_clawed_back_initial = bool(prior_initial_shipping_clawed_back)
+    else:
+        prior_clawed_back_initial = prior_shipping_deducted_krw >= STANDARD_SHIPPING_FEE_KRW * 2 + remote_extra
 
-    if orig_had_free_shipping and remaining_total < FREE_SHIPPING_THRESHOLD_KRW:
+    clawed_back_initial_now = (
+        orig_had_free_shipping and remaining_total < FREE_SHIPPING_THRESHOLD_KRW and not prior_clawed_back_initial
+    )
+    if clawed_back_initial_now:
         deduction = STANDARD_SHIPPING_FEE_KRW * 2 + remote_extra
         if remote_extra > 0:
             note = (
@@ -306,12 +348,14 @@ def calculate_return_refund(
         else:
             note = "단순변심 반품으로 회수 배송비(3,000원)가 차감됩니다."
 
-    net_refund = max(0, min(merchandise_paid, final_paid) - deduction)
+    net_refund = max(0, min(merchandise_paid, remaining_refundable) - deduction)
     return ReturnRefundQuote(
         return_item_total_krw=return_total,
         return_shipping_deduction_krw=deduction,
         net_refund_krw=net_refund,
-        coupon_restored=is_full_return and bool(order.get("coupon_code")),
+        coupon_restored=will_restore_coupon,
         policy_ref="policies/returns-and-partial-refund.md",
         reason_summary=note,
+        coupon_clawed_back_krw=coupon_clawed_back,
+        initial_shipping_clawed_back=clawed_back_initial_now,
     )

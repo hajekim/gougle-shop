@@ -26,6 +26,7 @@ jobs:
       - run: .venv/bin/python -m shop_data.validate_customer_okf okf_customer_bundle --manifest-out generated/okf_customer_manifest.json
       - run: .venv/bin/python -m pytest tests/ -v
       - run: .venv/bin/python -m eval.run_b2c_eval
+      - run: .venv/bin/python -m eval.run_search_ablation --backend sqlite --no-write
       - run: |
           set -euo pipefail
           set -a

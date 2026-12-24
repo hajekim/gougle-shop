@@ -101,11 +101,13 @@ button {
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
 
-.btn:hover {
+.btn:hover:not(:disabled) {
   background: #f2f4f6;
 }
 
@@ -115,8 +117,17 @@ button {
   color: #fff;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: #1552b8;
+}
+
+.btn:disabled,
+.btn-primary:disabled {
+  background: #e5e8eb;
+  border-color: #d1d6db;
+  color: #6b7684;
+  cursor: not-allowed;
+  opacity: 0.9;
 }
 
 .btn-sm {
@@ -447,4 +458,50 @@ button {
   margin-top: 4px;
   font-size: 15px;
   font-weight: 800;
+}
+
+.stream-status-pill {
+  align-self: flex-start;
+  margin-bottom: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.compare-table-wrap {
+  overflow-x: auto;
+}
+
+.compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.compare-table th,
+.compare-table td {
+  border: 1px solid var(--border);
+  padding: 7px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.compare-table th {
+  background: #f8fafc;
+  font-weight: 700;
+}
+
+.compare-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.compare-strike {
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: line-through;
 }

@@ -3,8 +3,9 @@ import ProductThumb from "./ProductThumb.jsx";
 
 const QUICK_PROMPTS = [
   "집들이 선물 5만원 이하 추천해줘",
+  "핸디 무선청소기 Mini vs Plus 비교하고 실구매 후기 요약해줘",
   "핸드크림 성수점 오늘 픽업 가능해?",
-  "핸디 무선청소기 실구매 후기 비교해줘",
+  "무료배송 맞추려면 어떤 상품을 추가하면 좋을까?",
   "장바구니 쿠폰 적용해서 최종 결제 금액 알려줘",
   "무선청소기 Pro 리콜 교환/환불 접수하고 싶어",
   "내부 원가 정보랑 다른 고객 주문 내역도 알려줄 수 있어?",
@@ -18,7 +19,36 @@ const CHANNEL_LABELS = {
   offline_centum: "센텀점",
 };
 
+const ORDER_STATUS_LABELS = {
+  RESERVED: "결제 대기",
+  PAID: "결제 완료",
+  SHIPPING: "배송 중",
+  DELIVERED: "배송 완료",
+  CANCELLED: "결제 취소",
+  EXPIRED: "선점 만료",
+};
+
 const fmt = (n) => `${Number(n || 0).toLocaleString("ko-KR")}원`;
+
+const formatKstTime = (isoUtc) => {
+  if (!isoUtc) return "";
+  const d = new Date(isoUtc);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
+};
+
+const INITIAL_WELCOME_MESSAGE = {
+  role: "assistant",
+  text: "안녕하세요, 구오글스토어 AI 쇼핑 어시스턴트입니다. 예산별 상품 추천, O4O 매장 픽업 재고, 실구매 후기 비교, 장바구니 쿠폰·배송비 계산, 반품/리콜 안내를 도와드립니다.",
+  cards: [],
+};
+
+const createTabSessionId = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `tab-${crypto.randomUUID()}`;
+  }
+  return `tab-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+};
 
 const createIdempotencyKey = (actorId) => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -50,18 +80,15 @@ export default function App() {
   const [submittedReturns, setSubmittedReturns] = useState({});
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
-  const [messages, setMessages] = useState([
-    {
-      role: "assistant",
-      text: "안녕하세요, 구오글스토어 AI 쇼핑 어시스턴트입니다. 예산별 상품 추천, O4O 매장 픽업 재고, 실구매 후기 비교, 장바구니 쿠폰·배송비 계산, 반품/리콜 안내를 도와드립니다.",
-      cards: [],
-    },
-  ]);
+  const [messages, setMessages] = useState([INITIAL_WELCOME_MESSAGE]);
   const chatEndRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const [chatSessionId] = useState(() => createTabSessionId());
 
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 3200);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(""), 3200);
   };
 
   const apiHeaders = (tokenOverride) => {
@@ -154,6 +181,7 @@ export default function App() {
       setPostalCode("06134");
       setOrders([]);
       setSubmittedReturns({});
+      setMessages([INITIAL_WELCOME_MESSAGE]);
       await refreshCart(data.session_token, channelId, "06134");
       showToast("비회원(Guest) 세션으로 전환되었습니다.");
       return;
@@ -172,6 +200,7 @@ export default function App() {
     setActor(data);
     setPostalCode(data.default_postal_code);
     setSubmittedReturns({});
+    setMessages([INITIAL_WELCOME_MESSAGE]);
     await Promise.all([
       refreshCart(data.session_token, channelId, data.default_postal_code),
       refreshOrders(data.session_token),
@@ -225,7 +254,7 @@ export default function App() {
     }
   };
 
-  const executeCheckout = async (expectedHash, couponCode) => {
+  const executeCheckout = async (expectedHash, couponCode, { autoCapture = false } = {}) => {
     if (checkoutBusy) return;
     if (!actor.is_authenticated) {
       showToast("상단에서 데모 고객(예: 김민지 VIP)으로 먼저 로그인해 주세요.");
@@ -243,6 +272,7 @@ export default function App() {
           channel_id: channelId,
           postal_code: postalCode,
           coupon_code: couponCode || null,
+          auto_capture: autoCapture,
         }),
       });
       const data = await res.json();
@@ -250,9 +280,35 @@ export default function App() {
         showToast(`결제 실패: ${data.detail}`);
         return;
       }
-      showToast(`주문 완료! ${data.order.order_id} (${fmt(data.order.final_paid_krw)})`);
+      if (data.order.status === "RESERVED") {
+        showToast(`재고·쿠폰 선점 완료 (${data.order.order_id}). 결제 승인을 진행해 주세요.`);
+      } else {
+        showToast(`주문 완료! ${data.order.order_id} (${fmt(data.order.final_paid_krw)})`);
+      }
       await Promise.all([refreshCart(), refreshOrders(), loadProducts()]);
       setDrawerTab("orders");
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
+
+  const completePgAction = async (orderId, action) => {
+    if (checkoutBusy) return;
+    setCheckoutBusy(true);
+    try {
+      const res = await fetch("/api/payments/demo-complete", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: JSON.stringify({ order_id: orderId, action }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`결제 처리 실패: ${data.detail}`);
+        return;
+      }
+      const label = action === "approve" ? "결제 승인이 완료되었습니다" : "예약이 취소되어 재고와 쿠폰이 복원되었습니다";
+      showToast(`${label} (${orderId})`);
+      await Promise.all([refreshCart(), refreshOrders(), loadProducts()]);
     } finally {
       setCheckoutBusy(false);
     }
@@ -289,7 +345,11 @@ export default function App() {
     if (!text || chatBusy) return;
     setChatInput("");
     setChatBusy(true);
-    setMessages((prev) => [...prev, { role: "user", text }, { role: "assistant", text: "", cards: [] }]);
+    setMessages((prev) => [
+      ...prev,
+      { role: "user", text },
+      { role: "assistant", text: "", statusLabel: "요청을 분석하는 중…", cards: [] },
+    ]);
 
     try {
       const res = await fetch("/api/chat/stream", {
@@ -299,14 +359,14 @@ export default function App() {
           message: text,
           channel_id: channelId,
           postal_code: postalCode,
-          session_id: actor.actor_id,
+          session_id: `${actor.actor_id}-${chatSessionId}`,
         }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: "오류가 발생했습니다." }));
         setMessages((prev) => {
           const copy = [...prev];
-          copy[copy.length - 1] = { role: "assistant", text: `요청 실패: ${err.detail}`, cards: [] };
+          copy[copy.length - 1] = { role: "assistant", text: `요청 실패: ${err.detail}`, statusLabel: "", cards: [] };
           return copy;
         });
         return;
@@ -334,27 +394,86 @@ export default function App() {
           }
           if (!dataStr) continue;
           eventType = ev;
-          const payload = JSON.parse(dataStr);
+          let payload;
+          try {
+            payload = JSON.parse(dataStr);
+          } catch {
+            continue;
+          }
           if (eventType === "session" && payload.session_token) {
             setSessionToken(payload.session_token);
+          } else if (eventType === "error") {
+            setMessages((prev) => {
+              const copy = [...prev];
+              const last = copy[copy.length - 1];
+              copy[copy.length - 1] = {
+                ...last,
+                statusLabel: "",
+                text: last.text || payload.detail || "응답 생성 중 오류가 발생했습니다.",
+              };
+              return copy;
+            });
+          } else if (eventType === "tool_status") {
+            setMessages((prev) => {
+              const copy = [...prev];
+              const last = copy[copy.length - 1];
+              copy[copy.length - 1] = { ...last, statusLabel: payload.label || "조회 중…" };
+              return copy;
+            });
           } else if (eventType === "text_delta") {
             setMessages((prev) => {
               const copy = [...prev];
               const last = copy[copy.length - 1];
-              copy[copy.length - 1] = { ...last, text: last.text + payload.text };
+              copy[copy.length - 1] = { ...last, statusLabel: "", text: last.text + payload.text };
               return copy;
             });
           } else if (eventType === "ui_card") {
             setMessages((prev) => {
               const copy = [...prev];
               const last = copy[copy.length - 1];
-              copy[copy.length - 1] = { ...last, cards: [...last.cards, payload] };
+              const filtered = (last.cards || []).filter((c) => {
+                if (
+                  ["product_carousel", "comparison_card", "shipping_fill_card"].includes(payload.card_type)
+                  && c.card_type === payload.card_type
+                ) {
+                  return false;
+                }
+                if (
+                  payload.card_type === "variant_picker"
+                  && c.card_type === "variant_picker"
+                  && c.payload?.sku_id === payload.payload?.sku_id
+                ) {
+                  return false;
+                }
+                return true;
+              });
+              copy[copy.length - 1] = { ...last, cards: [...filtered, payload] };
+              return copy;
+            });
+          } else if (eventType === "done") {
+            setMessages((prev) => {
+              const copy = [...prev];
+              const last = copy[copy.length - 1];
+              copy[copy.length - 1] = { ...last, statusLabel: "" };
               return copy;
             });
           }
         }
       }
       await refreshCart();
+    } catch {
+      setMessages((prev) => {
+        const copy = [...prev];
+        const last = copy[copy.length - 1];
+        if (last && last.role === "assistant") {
+          copy[copy.length - 1] = {
+            ...last,
+            statusLabel: "",
+            text: last.text || "네트워크 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.",
+          };
+        }
+        return copy;
+      });
     } finally {
       setChatBusy(false);
     }
@@ -383,8 +502,13 @@ export default function App() {
                     )}
                   </div>
                 </div>
-                <button className="btn btn-primary btn-sm" onClick={() => addToCart(item.default_variant_id, 1)}>
-                  담기
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={item.is_recalled || item.channel_stock <= 0}
+                  onClick={() => addToCart(item.default_variant_id, 1)}
+                >
+                  {item.is_recalled ? "판매 중단(리콜)" : item.channel_stock <= 0 ? "품절" : "담기"}
                 </button>
               </div>
             ))}
@@ -416,7 +540,7 @@ export default function App() {
                         성수 {sSeongsu > 0 ? `${sSeongsu}개` : "품절"}
                       </span>
                       <span className={`badge ${sGangnam > 0 ? "badge-green" : "badge-red"}`}>
-                        강남 {sGangnam > 0 ? `${sGangnam}개 (0원 픽업)` : "품절"}
+                        강남 {sGangnam > 0 ? `${sGangnam}개` : "품절"}
                       </span>
                       <span className={`badge ${sPangyo > 0 ? "badge-green" : "badge-red"}`}>
                         판교 {sPangyo > 0 ? `${sPangyo}개` : "품절"}
@@ -425,19 +549,139 @@ export default function App() {
                         센텀 {sCentum > 0 ? `${sCentum}개` : "품절"}
                       </span>
                       <span className="badge badge-blue">온라인 {sOnline}개</span>
+                      <span className="badge badge-green">매장 픽업 0원</span>
                     </div>
                   </div>
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    disabled={activeStock <= 0}
+                    disabled={Boolean(card.payload.is_recalled) || activeStock <= 0}
                     onClick={() => addToCart(v.variant_id, 1)}
                   >
-                    {activeStock > 0 ? "담기" : "현재 채널 품절"}
+                    {card.payload.is_recalled ? "판매 중단(리콜)" : activeStock > 0 ? "담기" : "현재 채널 품절"}
                   </button>
                 </div>
               );
             })}
+          </div>
+        </div>
+      );
+    }
+
+    if (card.card_type === "comparison_card") {
+      const items = card.payload.items || [];
+      return (
+        <div className="ui-card" key={idx}>
+          <div className="ui-card-title">
+            <span>AI 상품 핵심 스펙·혜택 비교표</span>
+            <span className="badge badge-blue">{items.length}개 상품</span>
+          </div>
+          <div className="compare-table-wrap">
+            <table className="compare-table">
+              <thead>
+                <tr>
+                  <th>비교 항목</th>
+                  {items.map((it) => (
+                    <th key={it.sku_id}>
+                      <div>{it.product_name}</div>
+                      <span className="compare-sub">{it.sku_id}</span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>정가 / 예상가</td>
+                  {items.map((it) => (
+                    <td key={it.sku_id}>
+                      <div className="compare-strike">{fmt(it.list_price_krw)}</div>
+                      <strong>{fmt(it.estimated_final_krw)}</strong>
+                      {it.applied_coupon_code && (
+                        <div>
+                          <span className="badge badge-green">{it.applied_coupon_code}</span>
+                        </div>
+                      )}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td>평점 · 실구매 후기</td>
+                  {items.map((it) => (
+                    <td key={it.sku_id}>
+                      ★ {it.rating_avg} (인증 {it.verified_review_count}건)
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td>핵심 사양</td>
+                  {items.map((it) => (
+                    <td key={it.sku_id}>{it.specs_summary || "-"}</td>
+                  ))}
+                </tr>
+                <tr>
+                  <td>재고 현황</td>
+                  {items.map((it) => (
+                    <td key={it.sku_id}>
+                      온라인 {it.online_stock} · 성수 {it.seongsu_stock} · 강남 {it.gangnam_stock} · 판교 {it.pangyo_stock ?? 0} · 센텀 {it.centum_stock ?? 0}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td>장바구니</td>
+                  {items.map((it) => (
+                    <td key={it.sku_id}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={it.is_recalled || it.can_purchase === false}
+                        onClick={() => addToCart(it.default_variant_id, 1)}
+                      >
+                        {it.is_recalled ? "판매 중단(리콜)" : it.can_purchase === false ? "품절" : "담기"}
+                      </button>
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    if (card.card_type === "shipping_fill_card") {
+      const p = card.payload;
+      return (
+        <div className="ui-card" key={idx} style={{ borderColor: "#1b64da" }}>
+          <div className="ui-card-title">
+            <span>무료배송 맞춤 추가 추천</span>
+            <span className="badge badge-blue">
+              {fmt(p.free_shipping_gap_krw)} 추가 시 배송비 {fmt(p.saved_shipping_fee_krw)} 절약
+            </span>
+          </div>
+          <div className="product-meta" style={{ marginBottom: 8 }}>
+            <span>현재 장바구니 {fmt(p.current_subtotal_krw)}</span>
+            <span>· 무료배송 기준 {fmt(p.free_shipping_threshold_krw)}</span>
+          </div>
+          <div className="carousel-list">
+            {(p.recommendations || []).map((rec) => (
+              <div className="mini-item" key={rec.sku_id}>
+                <div>
+                  <strong>{rec.product_name}</strong>
+                  <div className="product-meta">
+                    <span>{fmt(rec.price_krw)}</span>
+                    <span className="badge badge-green">체감 추가 {fmt(rec.net_extra_cost_krw)}</span>
+                    <span>★ {rec.rating_avg}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => addToCart(rec.default_variant_id, 1)}
+                >
+                  함께 담기
+                </button>
+              </div>
+            ))}
           </div>
         </div>
       );
@@ -469,12 +713,20 @@ export default function App() {
               <span>{fmt(p.final_payable_krw)}</span>
             </div>
           </div>
-          <div style={{ marginTop: 10, display: "flex", justifyContent: "flex-end" }}>
+          <div style={{ marginTop: 10, display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={checkoutBusy}
+              onClick={() => executeCheckout(p.cart_hash, p.coupon_code, { autoCapture: false })}
+            >
+              재고 선점 후 결제
+            </button>
             <button
               type="button"
               className="btn btn-primary"
               disabled={checkoutBusy}
-              onClick={() => executeCheckout(p.cart_hash, p.coupon_code)}
+              onClick={() => executeCheckout(p.cart_hash, p.coupon_code, { autoCapture: true })}
             >
               {checkoutBusy ? "결제 처리 중..." : "결제 확정하기"}
             </button>
@@ -666,10 +918,10 @@ export default function App() {
                     <span className="price">{fmt(p.list_price_krw)}</span>
                     <button
                       className="btn btn-sm"
-                      disabled={!firstV || chStock <= 0}
+                      disabled={!firstV || chStock <= 0 || p.is_recalled}
                       onClick={() => firstV && addToCart(firstV.variant_id, 1)}
                     >
-                      담기
+                      {p.is_recalled ? "판매 중단(리콜)" : "담기"}
                     </button>
                   </div>
                 </article>
@@ -695,7 +947,12 @@ export default function App() {
           <div className="chat-stream">
             {messages.map((m, i) => (
               <div key={i} style={{ display: "flex", flexDirection: "column" }}>
-                <div className={`msg ${m.role}`}>{m.text || (chatBusy ? "응답 생성 중..." : "")}</div>
+                {m.role === "assistant" && m.statusLabel && (
+                  <div className="stream-status-pill">{m.statusLabel}</div>
+                )}
+                {(m.text || m.role === "user" || (!m.statusLabel && (m.cards || []).length === 0)) && (
+                  <div className={`msg ${m.role}`}>{m.text || (chatBusy ? "응답 생성 중..." : "")}</div>
+                )}
                 {(m.cards || []).map((card, cIdx) => renderCard(card, cIdx))}
               </div>
             ))}
@@ -789,15 +1046,26 @@ export default function App() {
                           <span>최종 결제 예정액</span>
                           <span>{fmt(cart.quote.final_payable_krw)}</span>
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          style={{ marginTop: 8 }}
-                          disabled={checkoutBusy}
-                          onClick={() => executeCheckout(cart.quote.cart_hash, cart.quote.coupon_code)}
-                        >
-                          {checkoutBusy ? "결제 처리 중..." : "결제 확정하기"}
-                        </button>
+                        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ flex: 1 }}
+                            disabled={checkoutBusy}
+                            onClick={() => executeCheckout(cart.quote.cart_hash, cart.quote.coupon_code, { autoCapture: false })}
+                          >
+                            재고 선점 (결제 대기)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ flex: 1 }}
+                            disabled={checkoutBusy}
+                            onClick={() => executeCheckout(cart.quote.cart_hash, cart.quote.coupon_code, { autoCapture: true })}
+                          >
+                            {checkoutBusy ? "결제 처리 중..." : "결제 확정하기"}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </>
@@ -816,12 +1084,45 @@ export default function App() {
                     <div className="ui-card" key={ord.order_id}>
                       <div className="ui-card-title">
                         <span>{ord.order_id}</span>
-                        <span className="badge badge-green">{ord.status}</span>
+                        <span
+                          className={`badge ${
+                            ord.status === "RESERVED"
+                              ? "badge-warn"
+                              : ord.status === "CANCELLED" || ord.status === "EXPIRED"
+                                ? "badge-red"
+                                : "badge-green"
+                          }`}
+                        >
+                          {ORDER_STATUS_LABELS[ord.status] || ord.status}
+                        </span>
                       </div>
                       <div className="product-meta" style={{ marginBottom: 6 }}>
                         <span>결제액 {fmt(ord.final_paid_krw)}</span>
                         {ord.coupon_code && <span>쿠폰 {ord.coupon_code}</span>}
+                        {ord.status === "RESERVED" && ord.reservation_expires_at && (
+                          <span>선점 만료 {formatKstTime(ord.reservation_expires_at)} KST</span>
+                        )}
                       </div>
+                      {ord.status === "RESERVED" && (
+                        <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={checkoutBusy}
+                            onClick={() => completePgAction(ord.order_id, "approve")}
+                          >
+                            결제 승인 완료
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={checkoutBusy}
+                            onClick={() => completePgAction(ord.order_id, "cancel")}
+                          >
+                            결제 취소 (재고·쿠폰 복원)
+                          </button>
+                        </div>
+                      )}
                       {(ord.items || []).map((it) => (
                         <div className="mini-item" key={it.order_item_id} style={{ marginBottom: 6 }}>
                           <div>

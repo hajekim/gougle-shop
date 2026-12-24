@@ -1,0 +1,60 @@
+{
+  "experiment": "exp2_firestore_hot_sku_concurrency",
+  "timestamp_utc": "2026-12-24T02:51:24Z",
+  "region": "asia-northeast3",
+  "database": "gougle-shop",
+  "levels": [
+    {
+      "concurrency": 1,
+      "success_count": 1,
+      "contention_failed_count": 0,
+      "contention_failure_rate_pct": 0.0,
+      "error_types": {},
+      "p50_ms": 679.3,
+      "p95_ms": 679.3,
+      "wall_time_s": 0.68,
+      "effective_tps": 1.47,
+      "stock_invariant_exact": true
+    },
+    {
+      "concurrency": 5,
+      "success_count": 5,
+      "contention_failed_count": 0,
+      "contention_failure_rate_pct": 0.0,
+      "error_types": {},
+      "p50_ms": 1650.6,
+      "p95_ms": 2724.4,
+      "wall_time_s": 2.73,
+      "effective_tps": 1.83,
+      "stock_invariant_exact": true
+    },
+    {
+      "concurrency": 10,
+      "success_count": 5,
+      "contention_failed_count": 5,
+      "contention_failure_rate_pct": 50.0,
+      "error_types": {
+        "ValueError": 5
+      },
+      "p50_ms": 1643.8,
+      "p95_ms": 2891.7,
+      "wall_time_s": 2.9,
+      "effective_tps": 1.72,
+      "stock_invariant_exact": true
+    },
+    {
+      "concurrency": 20,
+      "success_count": 7,
+      "contention_failed_count": 13,
+      "contention_failure_rate_pct": 65.0,
+      "error_types": {
+        "ValueError": 13
+      },
+      "p50_ms": 2928.1,
+      "p95_ms": 3041.8,
+      "wall_time_s": 3.44,
+      "effective_tps": 2.03,
+      "stock_invariant_exact": true
+    }
+  ]
+}

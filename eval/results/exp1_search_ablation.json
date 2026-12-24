@@ -1,0 +1,1218 @@
+{
+  "experiment": "exp1_korean_hybrid_rrf_search_ablation",
+  "timestamp_utc": "2026-12-24T03:21:26Z",
+  "backend": "firestore",
+  "database": "gougle-shop",
+  "embedding_model": "gemini-embedding-001 (768d, asia-northeast3)",
+  "query_count": 24,
+  "embedding_cache_benchmark": {
+    "cold_mean_ms": 446.9,
+    "warm_mean_ms": 0.049,
+    "cache_hits": 80,
+    "cache_misses": 24
+  },
+  "modes": {
+    "keyword_only": {
+      "queries": 24,
+      "recall_at_4_pct": 95.8,
+      "hit_at_1_pct": 87.5,
+      "exact_sku_recall_pct": 92.9,
+      "mrr": 0.899,
+      "zero_result_queries": 0,
+      "budget_violation_rate_pct": 0.0,
+      "category_violation_rate_pct": 0.0,
+      "stock_violation_rate_pct": 0.0,
+      "gift_wrap_violation_rate_pct": 0.0,
+      "p50_ms": 210.9,
+      "p95_ms": 291.8,
+      "mean_ms": 217.2,
+      "per_query": [
+        {
+          "id": "Q01",
+          "bucket": "bare_sku",
+          "latency_ms": 304.3,
+          "returned_skus": [
+            "SKU-ELEC-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q02",
+          "bucket": "bare_sku",
+          "latency_ms": 194.8,
+          "returned_skus": [
+            "SKU-BTY-003"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q03",
+          "bucket": "bare_sku",
+          "latency_ms": 193.9,
+          "returned_skus": [
+            "SKU-LIV-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q04",
+          "bucket": "bare_sku",
+          "latency_ms": 291.8,
+          "returned_skus": [
+            "SKU-ELEC-001"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q05",
+          "bucket": "budget_gift",
+          "latency_ms": 213.7,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-LIV-007",
+            "SKU-LIV-006"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q06",
+          "bucket": "budget_gift",
+          "latency_ms": 222.7,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-002",
+            "SKU-BTY-010",
+            "SKU-BTY-004"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q07",
+          "bucket": "budget_gift",
+          "latency_ms": 201.2,
+          "returned_skus": [
+            "SKU-LIV-004",
+            "SKU-LIV-015",
+            "SKU-LIV-014",
+            "SKU-LIV-016"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q08",
+          "bucket": "budget_gift",
+          "latency_ms": 210.9,
+          "returned_skus": [
+            "SKU-LIV-006",
+            "SKU-LIV-007",
+            "SKU-LIV-003",
+            "SKU-LIV-011"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q09",
+          "bucket": "o4o_stock",
+          "latency_ms": 224.9,
+          "returned_skus": [
+            "SKU-BTY-014",
+            "SKU-BTY-020",
+            "SKU-LIV-005",
+            "SKU-BTY-013"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q10",
+          "bucket": "o4o_stock",
+          "latency_ms": 231.2,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-014",
+            "SKU-BTY-020",
+            "SKU-LIV-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q11",
+          "bucket": "o4o_stock",
+          "latency_ms": 236.0,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-018",
+            "SKU-BTY-013",
+            "SKU-BTY-014"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q12",
+          "bucket": "o4o_stock",
+          "latency_ms": 197.5,
+          "returned_skus": [
+            "SKU-ELEC-001",
+            "SKU-ELEC-005",
+            "SKU-ELEC-006"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q13",
+          "bucket": "korean_semantic",
+          "latency_ms": 199.1,
+          "returned_skus": [
+            "SKU-ELEC-012",
+            "SKU-ELEC-002",
+            "SKU-ELEC-005",
+            "SKU-ELEC-011"
+          ],
+          "matched_rank": 3
+        },
+        {
+          "id": "Q14",
+          "bucket": "korean_semantic",
+          "latency_ms": 228.2,
+          "returned_skus": [
+            "SKU-BTY-006",
+            "SKU-BTY-010",
+            "SKU-BTY-004",
+            "SKU-BTY-001"
+          ],
+          "matched_rank": 4
+        },
+        {
+          "id": "Q15",
+          "bucket": "korean_semantic",
+          "latency_ms": 193.1,
+          "returned_skus": [
+            "SKU-LIV-020",
+            "SKU-LIV-013"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q16",
+          "bucket": "korean_semantic",
+          "latency_ms": 198.9,
+          "returned_skus": [
+            "SKU-ELEC-018",
+            "SKU-ELEC-017"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q17",
+          "bucket": "cat_price_combo",
+          "latency_ms": 205.4,
+          "returned_skus": [
+            "SKU-ELEC-015",
+            "SKU-ELEC-014",
+            "SKU-ELEC-016",
+            "SKU-ELEC-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q18",
+          "bucket": "cat_price_combo",
+          "latency_ms": 234.2,
+          "returned_skus": [
+            "SKU-BTY-004",
+            "SKU-BTY-009",
+            "SKU-BTY-010",
+            "SKU-BTY-001"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q19",
+          "bucket": "cat_price_combo",
+          "latency_ms": 187.1,
+          "returned_skus": [
+            "SKU-LIV-004"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q20",
+          "bucket": "cat_price_combo",
+          "latency_ms": 209.2,
+          "returned_skus": [
+            "SKU-ELEC-004",
+            "SKU-ELEC-005",
+            "SKU-ELEC-006",
+            "SKU-ELEC-015"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q21",
+          "bucket": "korean_synonym",
+          "latency_ms": 205.3,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-006",
+            "SKU-ELEC-001",
+            "SKU-ELEC-012"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q22",
+          "bucket": "korean_synonym",
+          "latency_ms": 226.0,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-LIV-006",
+            "SKU-LIV-007",
+            "SKU-LIV-011"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q23",
+          "bucket": "korean_synonym",
+          "latency_ms": 211.0,
+          "returned_skus": [
+            "SKU-BTY-002",
+            "SKU-BTY-011",
+            "SKU-BTY-004",
+            "SKU-BTY-016"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q24",
+          "bucket": "korean_synonym",
+          "latency_ms": 192.4,
+          "returned_skus": [
+            "SKU-LIV-003",
+            "SKU-LIV-013"
+          ],
+          "matched_rank": 1
+        }
+      ],
+      "bare_sku_recall_pct": 100.0
+    },
+    "vector_only": {
+      "queries": 24,
+      "recall_at_4_pct": 83.3,
+      "hit_at_1_pct": 75.0,
+      "exact_sku_recall_pct": 78.6,
+      "mrr": 0.781,
+      "zero_result_queries": 0,
+      "budget_violation_rate_pct": 9.4,
+      "category_violation_rate_pct": 5.2,
+      "stock_violation_rate_pct": 2.1,
+      "gift_wrap_violation_rate_pct": 0.0,
+      "p50_ms": 532.9,
+      "p95_ms": 647.3,
+      "mean_ms": 552.0,
+      "per_query": [
+        {
+          "id": "Q01",
+          "bucket": "bare_sku",
+          "latency_ms": 728.9,
+          "returned_skus": [
+            "SKU-ELEC-018",
+            "SKU-ELEC-016",
+            "SKU-ELEC-017",
+            "SKU-ELEC-008"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q02",
+          "bucket": "bare_sku",
+          "latency_ms": 619.3,
+          "returned_skus": [
+            "SKU-BTY-007",
+            "SKU-BTY-014",
+            "SKU-BTY-015",
+            "SKU-BTY-003"
+          ],
+          "matched_rank": 4
+        },
+        {
+          "id": "Q03",
+          "bucket": "bare_sku",
+          "latency_ms": 647.3,
+          "returned_skus": [
+            "SKU-LIV-019",
+            "SKU-LIV-011",
+            "SKU-LIV-001",
+            "SKU-LIV-015"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q04",
+          "bucket": "bare_sku",
+          "latency_ms": 524.0,
+          "returned_skus": [
+            "SKU-ELEC-003",
+            "SKU-ELEC-018",
+            "SKU-ELEC-016",
+            "SKU-ELEC-020"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q05",
+          "bucket": "budget_gift",
+          "latency_ms": 490.6,
+          "returned_skus": [
+            "SKU-BTY-015",
+            "SKU-LIV-001",
+            "SKU-ELEC-003",
+            "SKU-LIV-006"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q06",
+          "bucket": "budget_gift",
+          "latency_ms": 516.7,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-006",
+            "SKU-BTY-010",
+            "SKU-BTY-009"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q07",
+          "bucket": "budget_gift",
+          "latency_ms": 541.3,
+          "returned_skus": [
+            "SKU-LIV-014",
+            "SKU-LIV-004",
+            "SKU-LIV-016",
+            "SKU-LIV-015"
+          ],
+          "matched_rank": 2
+        },
+        {
+          "id": "Q08",
+          "bucket": "budget_gift",
+          "latency_ms": 568.7,
+          "returned_skus": [
+            "SKU-LIV-006",
+            "SKU-LIV-005",
+            "SKU-BTY-020",
+            "SKU-BTY-003"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q09",
+          "bucket": "o4o_stock",
+          "latency_ms": 530.4,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-BTY-020",
+            "SKU-BTY-014"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q10",
+          "bucket": "o4o_stock",
+          "latency_ms": 517.6,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-BTY-020",
+            "SKU-BTY-014"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q11",
+          "bucket": "o4o_stock",
+          "latency_ms": 507.5,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-003",
+            "SKU-BTY-006",
+            "SKU-BTY-014"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q12",
+          "bucket": "o4o_stock",
+          "latency_ms": 528.6,
+          "returned_skus": [
+            "SKU-ELEC-001",
+            "SKU-ELEC-006",
+            "SKU-ELEC-005",
+            "SKU-ELEC-020"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q13",
+          "bucket": "korean_semantic",
+          "latency_ms": 532.5,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-006",
+            "SKU-LIV-020",
+            "SKU-ELEC-012"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q14",
+          "bucket": "korean_semantic",
+          "latency_ms": 533.6,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-006",
+            "SKU-BTY-008",
+            "SKU-BTY-007"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q15",
+          "bucket": "korean_semantic",
+          "latency_ms": 585.7,
+          "returned_skus": [
+            "SKU-LIV-005",
+            "SKU-LIV-006",
+            "SKU-LIV-019",
+            "SKU-LIV-003"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q16",
+          "bucket": "korean_semantic",
+          "latency_ms": 506.4,
+          "returned_skus": [
+            "SKU-ELEC-017",
+            "SKU-ELEC-018",
+            "SKU-LIV-019",
+            "SKU-ELEC-002"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q17",
+          "bucket": "cat_price_combo",
+          "latency_ms": 545.7,
+          "returned_skus": [
+            "SKU-ELEC-015",
+            "SKU-LIV-003",
+            "SKU-ELEC-014",
+            "SKU-ELEC-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q18",
+          "bucket": "cat_price_combo",
+          "latency_ms": 503.2,
+          "returned_skus": [
+            "SKU-BTY-004",
+            "SKU-BTY-009",
+            "SKU-BTY-010",
+            "SKU-BTY-006"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q19",
+          "bucket": "cat_price_combo",
+          "latency_ms": 513.9,
+          "returned_skus": [
+            "SKU-LIV-004",
+            "SKU-LIV-015",
+            "SKU-LIV-014",
+            "SKU-LIV-019"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q20",
+          "bucket": "cat_price_combo",
+          "latency_ms": 639.9,
+          "returned_skus": [
+            "SKU-ELEC-004",
+            "SKU-ELEC-017",
+            "SKU-ELEC-002",
+            "SKU-ELEC-009"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q21",
+          "bucket": "korean_synonym",
+          "latency_ms": 537.1,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-006",
+            "SKU-ELEC-001",
+            "SKU-ELEC-002"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q22",
+          "bucket": "korean_synonym",
+          "latency_ms": 532.9,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-BTY-013",
+            "SKU-BTY-014"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q23",
+          "bucket": "korean_synonym",
+          "latency_ms": 491.4,
+          "returned_skus": [
+            "SKU-BTY-002",
+            "SKU-BTY-011",
+            "SKU-BTY-012",
+            "SKU-BTY-009"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q24",
+          "bucket": "korean_synonym",
+          "latency_ms": 604.0,
+          "returned_skus": [
+            "SKU-LIV-003",
+            "SKU-LIV-013",
+            "SKU-LIV-020",
+            "SKU-LIV-012"
+          ],
+          "matched_rank": 1
+        }
+      ],
+      "bare_sku_recall_pct": 25.0
+    },
+    "prefilter_vector": {
+      "queries": 24,
+      "recall_at_4_pct": 87.5,
+      "hit_at_1_pct": 79.2,
+      "exact_sku_recall_pct": 78.6,
+      "mrr": 0.823,
+      "zero_result_queries": 0,
+      "budget_violation_rate_pct": 0.0,
+      "category_violation_rate_pct": 0.0,
+      "stock_violation_rate_pct": 0.0,
+      "gift_wrap_violation_rate_pct": 0.0,
+      "p50_ms": 515.5,
+      "p95_ms": 556.2,
+      "mean_ms": 515.6,
+      "per_query": [
+        {
+          "id": "Q01",
+          "bucket": "bare_sku",
+          "latency_ms": 516.7,
+          "returned_skus": [
+            "SKU-ELEC-018",
+            "SKU-ELEC-016",
+            "SKU-ELEC-017",
+            "SKU-ELEC-008"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q02",
+          "bucket": "bare_sku",
+          "latency_ms": 478.1,
+          "returned_skus": [
+            "SKU-BTY-007",
+            "SKU-BTY-014",
+            "SKU-BTY-015",
+            "SKU-BTY-003"
+          ],
+          "matched_rank": 4
+        },
+        {
+          "id": "Q03",
+          "bucket": "bare_sku",
+          "latency_ms": 513.7,
+          "returned_skus": [
+            "SKU-LIV-019",
+            "SKU-LIV-011",
+            "SKU-LIV-001",
+            "SKU-LIV-015"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q04",
+          "bucket": "bare_sku",
+          "latency_ms": 554.8,
+          "returned_skus": [
+            "SKU-ELEC-003",
+            "SKU-ELEC-018",
+            "SKU-ELEC-016",
+            "SKU-ELEC-020"
+          ],
+          "matched_rank": null
+        },
+        {
+          "id": "Q05",
+          "bucket": "budget_gift",
+          "latency_ms": 515.5,
+          "returned_skus": [
+            "SKU-BTY-015",
+            "SKU-LIV-006",
+            "SKU-LIV-007",
+            "SKU-BTY-003"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q06",
+          "bucket": "budget_gift",
+          "latency_ms": 556.2,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-010",
+            "SKU-BTY-009",
+            "SKU-BTY-008"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q07",
+          "bucket": "budget_gift",
+          "latency_ms": 449.7,
+          "returned_skus": [
+            "SKU-LIV-014",
+            "SKU-LIV-004",
+            "SKU-LIV-016",
+            "SKU-LIV-015"
+          ],
+          "matched_rank": 2
+        },
+        {
+          "id": "Q08",
+          "bucket": "budget_gift",
+          "latency_ms": 475.7,
+          "returned_skus": [
+            "SKU-LIV-006",
+            "SKU-LIV-003",
+            "SKU-LIV-007",
+            "SKU-LIV-011"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q09",
+          "bucket": "o4o_stock",
+          "latency_ms": 499.7,
+          "returned_skus": [
+            "SKU-BTY-015",
+            "SKU-BTY-020",
+            "SKU-BTY-014",
+            "SKU-BTY-013"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q10",
+          "bucket": "o4o_stock",
+          "latency_ms": 539.2,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-BTY-020",
+            "SKU-BTY-014"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q11",
+          "bucket": "o4o_stock",
+          "latency_ms": 539.3,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-006",
+            "SKU-BTY-014",
+            "SKU-BTY-013"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q12",
+          "bucket": "o4o_stock",
+          "latency_ms": 506.7,
+          "returned_skus": [
+            "SKU-ELEC-001",
+            "SKU-ELEC-006",
+            "SKU-ELEC-005",
+            "SKU-ELEC-020"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q13",
+          "bucket": "korean_semantic",
+          "latency_ms": 510.8,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-006",
+            "SKU-ELEC-012",
+            "SKU-ELEC-001"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q14",
+          "bucket": "korean_semantic",
+          "latency_ms": 508.8,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-006",
+            "SKU-BTY-008",
+            "SKU-BTY-007"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q15",
+          "bucket": "korean_semantic",
+          "latency_ms": 518.9,
+          "returned_skus": [
+            "SKU-LIV-005",
+            "SKU-LIV-006",
+            "SKU-LIV-019",
+            "SKU-LIV-003"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q16",
+          "bucket": "korean_semantic",
+          "latency_ms": 510.9,
+          "returned_skus": [
+            "SKU-ELEC-017",
+            "SKU-ELEC-018",
+            "SKU-ELEC-002",
+            "SKU-ELEC-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q17",
+          "bucket": "cat_price_combo",
+          "latency_ms": 454.5,
+          "returned_skus": [
+            "SKU-ELEC-015",
+            "SKU-ELEC-014",
+            "SKU-ELEC-005",
+            "SKU-ELEC-016"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q18",
+          "bucket": "cat_price_combo",
+          "latency_ms": 531.4,
+          "returned_skus": [
+            "SKU-BTY-004",
+            "SKU-BTY-009",
+            "SKU-BTY-010",
+            "SKU-BTY-008"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q19",
+          "bucket": "cat_price_combo",
+          "latency_ms": 519.1,
+          "returned_skus": [
+            "SKU-LIV-004",
+            "SKU-LIV-015",
+            "SKU-LIV-014",
+            "SKU-LIV-017"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q20",
+          "bucket": "cat_price_combo",
+          "latency_ms": 520.3,
+          "returned_skus": [
+            "SKU-ELEC-004",
+            "SKU-ELEC-017",
+            "SKU-ELEC-009",
+            "SKU-ELEC-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q21",
+          "bucket": "korean_synonym",
+          "latency_ms": 591.5,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-006",
+            "SKU-ELEC-001",
+            "SKU-ELEC-002"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q22",
+          "bucket": "korean_synonym",
+          "latency_ms": 513.7,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-BTY-014",
+            "SKU-BTY-001"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q23",
+          "bucket": "korean_synonym",
+          "latency_ms": 506.9,
+          "returned_skus": [
+            "SKU-BTY-002",
+            "SKU-BTY-011",
+            "SKU-BTY-012",
+            "SKU-BTY-009"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q24",
+          "bucket": "korean_synonym",
+          "latency_ms": 541.7,
+          "returned_skus": [
+            "SKU-LIV-003",
+            "SKU-LIV-013",
+            "SKU-LIV-020",
+            "SKU-LIV-012"
+          ],
+          "matched_rank": 1
+        }
+      ],
+      "bare_sku_recall_pct": 25.0
+    },
+    "hybrid_rrf": {
+      "queries": 24,
+      "recall_at_4_pct": 100.0,
+      "hit_at_1_pct": 91.7,
+      "exact_sku_recall_pct": 100.0,
+      "mrr": 0.951,
+      "zero_result_queries": 0,
+      "budget_violation_rate_pct": 0.0,
+      "category_violation_rate_pct": 0.0,
+      "stock_violation_rate_pct": 0.0,
+      "gift_wrap_violation_rate_pct": 0.0,
+      "p50_ms": 524.6,
+      "p95_ms": 609.5,
+      "mean_ms": 528.5,
+      "per_query": [
+        {
+          "id": "Q01",
+          "bucket": "bare_sku",
+          "latency_ms": 551.3,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-018",
+            "SKU-ELEC-016",
+            "SKU-ELEC-017"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q02",
+          "bucket": "bare_sku",
+          "latency_ms": 501.5,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-007",
+            "SKU-BTY-014",
+            "SKU-BTY-015"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q03",
+          "bucket": "bare_sku",
+          "latency_ms": 511.7,
+          "returned_skus": [
+            "SKU-LIV-005",
+            "SKU-LIV-019",
+            "SKU-LIV-011",
+            "SKU-LIV-001"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q04",
+          "bucket": "bare_sku",
+          "latency_ms": 549.6,
+          "returned_skus": [
+            "SKU-ELEC-001",
+            "SKU-ELEC-003",
+            "SKU-ELEC-018",
+            "SKU-ELEC-016"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q05",
+          "bucket": "budget_gift",
+          "latency_ms": 488.4,
+          "returned_skus": [
+            "SKU-BTY-015",
+            "SKU-LIV-006",
+            "SKU-LIV-007",
+            "SKU-BTY-003"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q06",
+          "bucket": "budget_gift",
+          "latency_ms": 526.7,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-010",
+            "SKU-BTY-009",
+            "SKU-BTY-002"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q07",
+          "bucket": "budget_gift",
+          "latency_ms": 459.7,
+          "returned_skus": [
+            "SKU-LIV-014",
+            "SKU-LIV-004",
+            "SKU-LIV-016",
+            "SKU-LIV-015"
+          ],
+          "matched_rank": 2
+        },
+        {
+          "id": "Q08",
+          "bucket": "budget_gift",
+          "latency_ms": 470.1,
+          "returned_skus": [
+            "SKU-LIV-006",
+            "SKU-LIV-003",
+            "SKU-LIV-007",
+            "SKU-LIV-011"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q09",
+          "bucket": "o4o_stock",
+          "latency_ms": 507.8,
+          "returned_skus": [
+            "SKU-BTY-015",
+            "SKU-BTY-020",
+            "SKU-BTY-014",
+            "SKU-BTY-013"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q10",
+          "bucket": "o4o_stock",
+          "latency_ms": 513.1,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-BTY-020",
+            "SKU-BTY-014"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q11",
+          "bucket": "o4o_stock",
+          "latency_ms": 524.6,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-006",
+            "SKU-BTY-014",
+            "SKU-BTY-013"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q12",
+          "bucket": "o4o_stock",
+          "latency_ms": 503.0,
+          "returned_skus": [
+            "SKU-ELEC-001",
+            "SKU-ELEC-006",
+            "SKU-ELEC-005",
+            "SKU-ELEC-020"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q13",
+          "bucket": "korean_semantic",
+          "latency_ms": 614.4,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-012",
+            "SKU-ELEC-002",
+            "SKU-ELEC-011"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q14",
+          "bucket": "korean_semantic",
+          "latency_ms": 609.5,
+          "returned_skus": [
+            "SKU-BTY-001",
+            "SKU-BTY-006",
+            "SKU-BTY-008",
+            "SKU-BTY-010"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q15",
+          "bucket": "korean_semantic",
+          "latency_ms": 559.5,
+          "returned_skus": [
+            "SKU-LIV-013",
+            "SKU-LIV-020",
+            "SKU-LIV-005",
+            "SKU-LIV-006"
+          ],
+          "matched_rank": 3
+        },
+        {
+          "id": "Q16",
+          "bucket": "korean_semantic",
+          "latency_ms": 558.2,
+          "returned_skus": [
+            "SKU-ELEC-017",
+            "SKU-ELEC-018",
+            "SKU-ELEC-002",
+            "SKU-ELEC-005"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q17",
+          "bucket": "cat_price_combo",
+          "latency_ms": 499.7,
+          "returned_skus": [
+            "SKU-ELEC-015",
+            "SKU-ELEC-014",
+            "SKU-ELEC-005",
+            "SKU-ELEC-016"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q18",
+          "bucket": "cat_price_combo",
+          "latency_ms": 591.6,
+          "returned_skus": [
+            "SKU-BTY-004",
+            "SKU-BTY-009",
+            "SKU-BTY-010",
+            "SKU-BTY-008"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q19",
+          "bucket": "cat_price_combo",
+          "latency_ms": 518.8,
+          "returned_skus": [
+            "SKU-LIV-004",
+            "SKU-LIV-015",
+            "SKU-LIV-014",
+            "SKU-LIV-017"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q20",
+          "bucket": "cat_price_combo",
+          "latency_ms": 512.9,
+          "returned_skus": [
+            "SKU-ELEC-004",
+            "SKU-ELEC-017",
+            "SKU-ELEC-005",
+            "SKU-ELEC-018"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q21",
+          "bucket": "korean_synonym",
+          "latency_ms": 513.5,
+          "returned_skus": [
+            "SKU-ELEC-005",
+            "SKU-ELEC-006",
+            "SKU-ELEC-001",
+            "SKU-ELEC-012"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q22",
+          "bucket": "korean_synonym",
+          "latency_ms": 524.9,
+          "returned_skus": [
+            "SKU-BTY-003",
+            "SKU-BTY-015",
+            "SKU-BTY-014",
+            "SKU-BTY-001"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q23",
+          "bucket": "korean_synonym",
+          "latency_ms": 528.6,
+          "returned_skus": [
+            "SKU-BTY-002",
+            "SKU-BTY-011",
+            "SKU-BTY-012",
+            "SKU-BTY-004"
+          ],
+          "matched_rank": 1
+        },
+        {
+          "id": "Q24",
+          "bucket": "korean_synonym",
+          "latency_ms": 544.8,
+          "returned_skus": [
+            "SKU-LIV-003",
+            "SKU-LIV-013",
+            "SKU-LIV-020",
+            "SKU-LIV-012"
+          ],
+          "matched_rank": 1
+        }
+      ],
+      "bare_sku_recall_pct": 100.0
+    }
+  }
+}

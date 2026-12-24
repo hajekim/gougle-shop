@@ -304,7 +304,9 @@ def test_coupon_expiration_return_caps_default_variant_sort_and_runtime_secret()
         validate_session_secret_for_runtime(backend="firestore", live_mode=False, secret="")
     with pytest.raises(RuntimeError, match="SESSION_SECRET"):
         validate_session_secret_for_runtime(backend="sqlite", live_mode=True, secret=DEFAULT_SESSION_SECRET)
-    validate_session_secret_for_runtime(backend="firestore", live_mode=True, secret="s" * 24)
+    validate_session_secret_for_runtime(
+        backend="firestore", live_mode=True, secret="s" * 24, pg_secret="p" * 24
+    )
 
 
 def test_session_auth_bola_isolation_and_10thread_oversell_and_coupon_races(tmp_path: Path) -> None:

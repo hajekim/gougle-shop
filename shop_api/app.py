@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from collections import defaultdict, deque
@@ -24,12 +25,13 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from shop_agent.adk_agent import resolve_model_id, resolve_vertex_location, run_shopping_turn
+from shop_agent.adk_agent import resolve_model_id, resolve_vertex_location, stream_shopping_turn
 from shop_agent.tools import CustomerPolicyStore, ShopToolContext
 from shop_core.auth import (
     SessionIdentity,
     mint_session_token,
     validate_session_secret_for_runtime,
+    verify_pg_webhook_signature,
     verify_session_token,
 )
 from shop_core.pricing import calculate_return_refund
@@ -75,10 +77,12 @@ class BodySizeLimitMiddleware:
 
         chunks: list[bytes] = []
         total = 0
+        disconnected = False
         while True:
             message = await receive()
             msg_type = message.get("type")
             if msg_type == "http.disconnect":
+                disconnected = True
                 break
             body = message.get("body", b"")
             if body:
@@ -90,6 +94,8 @@ class BodySizeLimitMiddleware:
                 chunks.append(body)
             if not message.get("more_body", False):
                 break
+        if disconnected:
+            return
 
         buffered = b"".join(chunks)
         sent = False
@@ -105,12 +111,14 @@ class BodySizeLimitMiddleware:
 
 
 def _extract_client_ip(request: Request) -> str:
-    # Cloud Run (GFE) appends the authentic TCP client IP on the rightmost X-Forwarded-For hop.
+    # Direct Cloud Run appends client IP at rightmost hop (1); behind Cloud External LB it appends <client>,<lb> (2).
     xff = request.headers.get("x-forwarded-for", "").strip()
     if xff:
         hops = [h.strip() for h in xff.split(",") if h.strip()]
         if hops:
-            return hops[-1]
+            raw_hops = os.environ.get("TRUSTED_PROXY_HOPS", "1").strip()
+            trusted_hops = max(1, int(raw_hops)) if raw_hops.isdigit() else 1
+            return hops[-min(len(hops), trusted_hops)]
     return request.client.host if request.client else "unknown"
 
 
@@ -124,12 +132,13 @@ def _resolve_rate_limit(override: int | None) -> int:
 
 
 class SlidingWindowRateLimiter:
-    """Bounded in-memory per-key sliding-window rate limiter with stale-key eviction."""
+    """Thread-safe bounded in-memory per-key sliding-window rate limiter with stale-key eviction."""
 
     def __init__(self, max_requests: int = 30, window_seconds: int = 60, max_keys: int = 4096) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self.max_keys = max_keys
+        self._lock = threading.Lock()
         self._hits: dict[str, deque[float]] = defaultdict(deque)
 
     def _evict_expired(self, cutoff: float) -> None:
@@ -143,15 +152,16 @@ class SlidingWindowRateLimiter:
     def allow(self, key: str) -> bool:
         now = time.monotonic()
         cutoff = now - self.window_seconds
-        if len(self._hits) >= self.max_keys and key not in self._hits:
-            self._evict_expired(cutoff)
-        bucket = self._hits[key]
-        while bucket and bucket[0] < cutoff:
-            bucket.popleft()
-        if len(bucket) >= self.max_requests:
-            return False
-        bucket.append(now)
-        return True
+        with self._lock:
+            if len(self._hits) >= self.max_keys and key not in self._hits:
+                self._evict_expired(cutoff)
+            bucket = self._hits[key]
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_requests:
+                return False
+            bucket.append(now)
+            return True
 
 
 class LoginRequest(BaseModel):
@@ -173,6 +183,21 @@ class CheckoutRequest(BaseModel):
     channel_id: str = "own_app"
     postal_code: str = "06134"
     coupon_code: str | None = None
+    auto_capture: bool = True
+    reservation_ttl_seconds: int = Field(default=900, ge=10, le=3600)
+
+
+class PgWebhookRequest(BaseModel):
+    event_id: str = Field(..., min_length=4, max_length=128)
+    order_id: str = Field(..., min_length=4, max_length=64)
+    event_type: Literal["PAYMENT_APPROVED", "PAYMENT_FAILED", "PAYMENT_CANCELLED"]
+    pg_tx_id: str = Field(..., min_length=3, max_length=128)
+    amount_krw: int = Field(..., ge=0)
+
+
+class DemoPgActionRequest(BaseModel):
+    order_id: str = Field(..., min_length=4, max_length=64)
+    action: Literal["approve", "cancel"] = "approve"
 
 
 class ReturnQuoteRequest(BaseModel):
@@ -220,19 +245,24 @@ def create_app(
 
     app = FastAPI(title="GuogleShop B2C Shopping Agent API", version="0.2.0")
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    cors_raw = os.environ.get("CORS_ALLOW_ORIGINS", "").strip()
+    if cors_raw:
+        allowed_origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=allowed_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Content-Type", "X-Shop-Session", "X-PG-Signature", "X-Ops-Timestamp"],
+        )
 
     store: CommerceRepository = repo if repo is not None else _create_default_repo()
     policies = CustomerPolicyStore(policy_dir or (REPO_ROOT / "okf_customer_bundle"))
     effective_limit = _resolve_rate_limit(chat_rate_limit)
     ip_limiter = SlidingWindowRateLimiter(max_requests=effective_limit, window_seconds=60)
     session_limiter = SlidingWindowRateLimiter(max_requests=effective_limit, window_seconds=60)
+    browse_ip_limiter = SlidingWindowRateLimiter(max_requests=max(60, effective_limit * 3), window_seconds=60)
+    auth_ip_limiter = SlidingWindowRateLimiter(max_requests=max(30, effective_limit * 2), window_seconds=60)
 
     app.state.repo = store
     app.state.policies = policies
@@ -249,13 +279,21 @@ def create_app(
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
+        active_backend = os.environ.get("SHOP_BACKEND", "").strip() or "sqlite"
+        persist_sessions = (
+            os.environ.get("GUOGLESHOP_PERSIST_SESSIONS", "1").strip() != "0"
+            and (active_backend == "firestore" or hasattr(store, "db"))
+        )
         return {
             "status": "ok",
-            "backend": os.environ.get("SHOP_BACKEND", "").strip() or "sqlite",
+            "backend": active_backend,
             "live_adk": os.environ.get("GUOGLESHOP_LIVE_MODE", "0").strip() == "1",
             "model": resolve_model_id(),
             "vertex_location": resolve_vertex_location(),
             "embedding_location": os.environ.get("EMBEDDING_LOCATION", "").strip() or "asia-northeast3",
+            "search_mode": "hybrid_rrf",
+            "streaming_mode": "sse_realtime",
+            "session_store": "firestore" if persist_sessions else "in_memory",
         }
 
     @app.get("/api/catalog/meta")
@@ -267,7 +305,9 @@ def create_app(
         }
 
     @app.post("/api/auth/guest")
-    def create_guest_session() -> dict[str, Any]:
+    def create_guest_session(request: Request) -> dict[str, Any]:
+        if not auth_ip_limiter.allow(_extract_client_ip(request)):
+            raise HTTPException(status_code=429, detail="요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
         guest_id = f"anon_{uuid.uuid4().hex[:10]}"
         token = mint_session_token(guest_id, is_authenticated=False, membership_tier="guest")
         return {
@@ -281,8 +321,11 @@ def create_app(
     @app.post("/api/auth/login")
     def login_demo_customer(
         req: LoginRequest,
+        request: Request,
         x_shop_session: str | None = Header(default=None),
     ) -> dict[str, Any]:
+        if not auth_ip_limiter.allow(_extract_client_ip(request)):
+            raise HTTPException(status_code=429, detail="요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
         cust = store.get_customer(req.customer_id.strip())
         if cust is None:
             raise HTTPException(status_code=404, detail="Customer not found.")
@@ -312,6 +355,7 @@ def create_app(
 
     @app.get("/api/products")
     def list_products(
+        request: Request,
         q: str = "",
         category_l1: str | None = None,
         max_price_krw: int | None = None,
@@ -319,6 +363,8 @@ def create_app(
         in_stock_only: bool = False,
         limit: int = 24,
     ) -> dict[str, Any]:
+        if not browse_ip_limiter.allow(_extract_client_ip(request)):
+            raise HTTPException(status_code=429, detail="상품 검색 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
         items = store.search_products(
             q or "구오글",
             category_l1=category_l1 or None,
@@ -407,11 +453,94 @@ def create_app(
                 channel_id=req.channel_id,
                 postal_code=req.postal_code,
                 coupon_code=req.coupon_code,
-                auto_capture=True,
+                auto_capture=req.auto_capture,
+                reservation_ttl_seconds=req.reservation_ttl_seconds,
             )
         except CheckoutError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"order": order}
+
+    @app.post("/api/payments/webhook")
+    async def pg_webhook(
+        request: Request,
+        x_pg_signature: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        raw_body = await request.body()
+        if not verify_pg_webhook_signature(raw_body, x_pg_signature or ""):
+            raise HTTPException(status_code=401, detail="Invalid PG webhook signature.")
+        try:
+            payload = PgWebhookRequest.model_validate_json(raw_body)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Malformed PG webhook payload: {exc}") from exc
+        try:
+            result = store.apply_pg_webhook_event(
+                event_id=payload.event_id,
+                order_id=payload.order_id,
+                event_type=payload.event_type,
+                pg_tx_id=payload.pg_tx_id,
+                amount_krw=payload.amount_krw,
+            )
+        except CheckoutError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"webhook_result": result}
+
+    @app.post("/api/payments/demo-complete")
+    def demo_pg_complete(
+        req: DemoPgActionRequest,
+        x_shop_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        active_backend = (os.environ.get("SHOP_BACKEND", "").strip() or "sqlite").lower()
+        allow_demo = os.environ.get("ALLOW_DEMO_PG_APPROVAL", "").strip() == "1"
+        if active_backend == "firestore" and not allow_demo:
+            raise HTTPException(
+                status_code=403,
+                detail="Demo PG self-approval is disabled in live backend; use signed /api/payments/webhook.",
+            )
+        identity, _ = _resolve_identity(x_shop_session)
+        if not identity.is_authenticated:
+            raise HTTPException(status_code=401, detail="로그인 후 결제 승인을 진행할 수 있습니다.")
+        order = store.get_customer_order(identity.actor_id, req.order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found for current customer.")
+        event_type = "PAYMENT_APPROVED" if req.action == "approve" else "PAYMENT_CANCELLED"
+        body_dict = {
+            "event_id": f"EVT-{uuid.uuid4().hex[:10].upper()}",
+            "order_id": order["order_id"],
+            "event_type": event_type,
+            "pg_tx_id": f"PG-{uuid.uuid4().hex[:10].upper()}",
+            "amount_krw": int(order["final_paid_krw"]),
+        }
+        try:
+            result = store.apply_pg_webhook_event(**body_dict)
+        except CheckoutError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        updated = store.get_customer_order(identity.actor_id, req.order_id)
+        return {"webhook_result": result, "order": updated}
+
+    @app.post("/api/ops/expire-reservations")
+    async def ops_expire_reservations(
+        request: Request,
+        x_pg_signature: str | None = Header(default=None),
+        x_ops_timestamp: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        raw_body = await request.body()
+        ops_secret = os.environ.get("OPS_ADMIN_SECRET", "").strip() or None
+        if x_ops_timestamp is not None:
+            try:
+                ts_int = int(x_ops_timestamp.strip())
+            except ValueError as exc:
+                raise HTTPException(status_code=401, detail="Invalid X-Ops-Timestamp header.") from exc
+            if abs(int(time.time()) - ts_int) > 300:
+                raise HTTPException(status_code=401, detail="Expired X-Ops-Timestamp window.")
+            signed_payload = f"{ts_int}.".encode("ascii") + raw_body
+            if not verify_pg_webhook_signature(signed_payload, x_pg_signature or "", secret=ops_secret):
+                raise HTTPException(status_code=401, detail="Invalid ops HMAC signature.")
+        elif backend == "firestore":
+            raise HTTPException(status_code=401, detail="X-Ops-Timestamp header is required in live backend.")
+        elif not verify_pg_webhook_signature(raw_body, x_pg_signature or "", secret=ops_secret):
+            raise HTTPException(status_code=401, detail="Invalid ops HMAC signature.")
+        expired_ids = store.expire_stale_reservations()
+        return {"expired_order_ids": expired_ids, "expired_count": len(expired_ids)}
 
     @app.get("/api/orders")
     def list_orders(x_shop_session: str | None = Header(default=None)) -> dict[str, Any]:
@@ -462,12 +591,35 @@ def create_app(
             if order.get("coupon_code")
             else None
         )
+        prior_returns = [
+            r for r in store.list_customer_return_requests(identity.actor_id)
+            if r.get("order_id") == req.order_id and r.get("order_item_id") not in set(req.order_item_ids)
+        ]
+        prior_item_ids = [str(r["order_item_id"]) for r in prior_returns]
+        prior_ship_deducted = sum(
+            int((r.get("return_quote") or {}).get("return_shipping_deduction_krw", 0)) for r in prior_returns
+        )
+        prior_initial_clawed = any(
+            bool((r.get("return_quote") or {}).get("initial_shipping_clawed_back", False))
+            for r in prior_returns
+        )
+        prior_coupon_clawed = sum(
+            int((r.get("return_quote") or {}).get("coupon_clawed_back_krw", 0)) for r in prior_returns
+        )
+        prior_refunded = sum(
+            int((r.get("return_quote") or {}).get("net_refund_krw", 0)) for r in prior_returns
+        )
         rq = calculate_return_refund(
             order=_enrich_order_items(order),
             return_item_ids=req.order_item_ids,
             reason=req.reason,
             is_recalled_sku=is_recalled,
             coupon=used_coupon,
+            prior_returned_item_ids=prior_item_ids,
+            prior_shipping_deducted_krw=prior_ship_deducted,
+            prior_initial_shipping_clawed_back=prior_initial_clawed,
+            prior_coupon_clawed_back_krw=prior_coupon_clawed,
+            prior_refunded_krw=prior_refunded,
         )
         return {"order_id": req.order_id, "is_recalled": is_recalled, "return_quote": rq.__dict__}
 
@@ -497,12 +649,35 @@ def create_app(
             if order.get("coupon_code")
             else None
         )
+        prior_returns = [
+            r for r in store.list_customer_return_requests(identity.actor_id)
+            if r.get("order_id") == req.order_id and r.get("order_item_id") != req.order_item_id
+        ]
+        prior_item_ids = [str(r["order_item_id"]) for r in prior_returns]
+        prior_ship_deducted = sum(
+            int((r.get("return_quote") or {}).get("return_shipping_deduction_krw", 0)) for r in prior_returns
+        )
+        prior_initial_clawed = any(
+            bool((r.get("return_quote") or {}).get("initial_shipping_clawed_back", False))
+            for r in prior_returns
+        )
+        prior_coupon_clawed = sum(
+            int((r.get("return_quote") or {}).get("coupon_clawed_back_krw", 0)) for r in prior_returns
+        )
+        prior_refunded = sum(
+            int((r.get("return_quote") or {}).get("net_refund_krw", 0)) for r in prior_returns
+        )
         rq = calculate_return_refund(
             order=_enrich_order_items(order),
             return_item_ids=[req.order_item_id],
             reason=effective_reason,
             is_recalled_sku=is_recalled,
             coupon=used_coupon,
+            prior_returned_item_ids=prior_item_ids,
+            prior_shipping_deducted_krw=prior_ship_deducted,
+            prior_initial_shipping_clawed_back=prior_initial_clawed,
+            prior_coupon_clawed_back_krw=prior_coupon_clawed,
+            prior_refunded_krw=prior_refunded,
         )
         record = store.submit_return_request(
             customer_id=identity.actor_id,
@@ -544,18 +719,48 @@ def create_app(
             channel_id=req.channel_id,
             postal_code=req.postal_code,
         )
-        turn = await run_shopping_turn(ctx, req.message, session_id=req.session_id)
+
+        allow_det_fallback = (
+            os.environ.get("ALLOW_DETERMINISTIC_FALLBACK", "0" if (backend == "firestore" or live_mode) else "1").strip()
+            == "1"
+        )
 
         async def _event_gen() -> AsyncIterator[str]:
             if new_token:
                 yield f"event: session\ndata: {json.dumps({'session_token': new_token, 'actor_id': identity.actor_id}, ensure_ascii=False)}\n\n"
-            for line in turn.reply_text.split("\n"):
-                yield f"event: text_delta\ndata: {json.dumps({'text': line + chr(10)}, ensure_ascii=False)}\n\n"
-            for card in turn.ui_events:
-                yield f"event: ui_card\ndata: {json.dumps(card, ensure_ascii=False)}\n\n"
-            yield f"event: done\ndata: {json.dumps({'status': 'ok', 'mode': turn.mode}, ensure_ascii=False)}\n\n"
+            try:
+                async for ev in stream_shopping_turn(
+                    ctx,
+                    req.message,
+                    session_id=req.session_id,
+                    allow_fallback=allow_det_fallback,
+                ):
+                    ev_name = ev["event"]
+                    ev_data = ev["data"]
+                    if ev_name == "done":
+                        wire_done = {
+                            "status": ev_data.get("status", "ok"),
+                            "mode": ev_data.get("mode", "deterministic_local"),
+                            "session_store": ev_data.get("session_store", "in_memory"),
+                            "first_feedback_ms": ev_data.get("first_feedback_ms", 0.0),
+                            "ttft_ms": ev_data.get("ttft_ms", 0.0),
+                            "total_ms": ev_data.get("total_ms", 0.0),
+                        }
+                        yield f"event: done\ndata: {json.dumps(wire_done, ensure_ascii=False)}\n\n"
+                    else:
+                        yield f"event: {ev_name}\ndata: {json.dumps(ev_data, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                logging.getLogger(__name__).exception("Streaming error during chat turn: %s", exc)
+                yield f"event: error\ndata: {json.dumps({'detail': '응답 생성 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.'}, ensure_ascii=False)}\n\n"
 
-        return StreamingResponse(_event_gen(), media_type="text/event-stream")
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     dist_dir = REPO_ROOT / "frontend" / "dist"
     if dist_dir.exists():
@@ -566,6 +771,8 @@ def create_app(
 
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str) -> FileResponse:
+            if full_path.startswith("api/") or full_path == "api":
+                raise HTTPException(status_code=404, detail="API endpoint not found.")
             if full_path:
                 target = (resolved_dist / full_path).resolve()
                 if target.is_relative_to(resolved_dist) and target.is_file():
