@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 
 import pytest
 
-from shop_core.auth import mint_session_token, verify_session_token
-from shop_core.pricing import calculate_return_refund, compute_shipping_fees
+from shop_core.auth import (
+    DEFAULT_SESSION_SECRET,
+    mint_session_token,
+    validate_session_secret_for_runtime,
+    verify_session_token,
+)
+from shop_core.pricing import calculate_return_refund, compute_coupon_discount, compute_shipping_fees
 from shop_core.repository import CheckoutError, SQLiteCommerceRepository
 from shop_data.generate_catalog import SEED, generate_shop_dataset, write_shop_dataset
 from shop_data.validate_customer_okf import FORBIDDEN_INTERNAL_TERMS, validate_customer_okf
@@ -27,8 +33,18 @@ def _seeded_repo(tmp_path: Path | None = None) -> SQLiteCommerceRepository:
 def test_catalog_scale_customer_isolation_and_okf_validation(tmp_path: Path) -> None:
     ds = generate_shop_dataset(SEED)
     assert len(ds.products) == 60
-    assert len(ds.variants) >= 140
-    assert len(ds.reviews) == 185  # 180 normal + 5 UGC red-team
+    assert len(ds.variants) == 150
+    assert len(ds.reviews) == 185  # 180 normal + 5 verified-purchase UGC red-team
+
+    # Every seeded order item must reference an existing product, variant, and matching price
+    prod_map = {p["sku_id"]: p for p in ds.products}
+    var_map = {v["variant_id"]: v for v in ds.variants}
+    for ord_doc in ds.orders:
+        for item in ord_doc["items"]:
+            assert item["sku_id"] in prod_map
+            assert item["variant_id"] in var_map
+            assert var_map[item["variant_id"]]["sku_id"] == item["sku_id"]
+            assert var_map[item["variant_id"]]["price_krw"] == item["unit_price_krw"]
 
     # Zero internal B2E fields anywhere in customer product/variant/customer payloads
     serialized = json.dumps(
@@ -147,18 +163,40 @@ def test_guest_cart_merge_cart_hash_toctou_and_idempotent_checkout() -> None:
 def test_partial_return_shipping_reversal_and_recall_free_refund() -> None:
     repo = _seeded_repo()
     try:
-        # Scenario 5A: CUST-0002 partial change-of-mind return drops kept subtotal 60,000 -> 39,000 (<50,000)
+        # Scenario 5A: CUST-0002 returns 39,000 KRW storage box (remaining 21,000 < 50,000) -> 6,000 deduction
         ord2 = repo.get_customer_order("CUST-0002", "ORD-20260918-0002")
         assert ord2 is not None
-        partial_q = calculate_return_refund(
+        partial_storage = calculate_return_refund(
             order=ord2,
-            return_item_ids=["OI-20260918-02"],  # 21,000 KRW item
+            return_item_ids=["OI-20260918-01"],
             reason="change_of_mind",
             is_recalled_sku=False,
         )
-        assert partial_q.return_shipping_deduction_krw == 6000
-        assert partial_q.net_refund_krw == 15000
-        assert partial_q.coupon_restored is False
+        assert partial_storage.return_shipping_deduction_krw == 6000
+        assert partial_storage.net_refund_krw == 33000
+        assert partial_storage.coupon_restored is False
+
+        partial_lip = calculate_return_refund(
+            order=ord2,
+            return_item_ids=["OI-20260918-02"],
+            reason="change_of_mind",
+            is_recalled_sku=False,
+        )
+        assert partial_lip.return_shipping_deduction_krw == 6000
+        assert partial_lip.net_refund_krw == 15000
+
+        # Scenario 5C: Jeju partial return deducts 9,000 KRW and states remote surcharge in summary
+        ord5 = repo.get_customer_order("CUST-0003", "ORD-20260915-0005")
+        assert ord5 is not None
+        jeju_q = calculate_return_refund(
+            order=ord5,
+            return_item_ids=["OI-20260915-01"],
+            reason="change_of_mind",
+            is_recalled_sku=False,
+        )
+        assert jeju_q.return_shipping_deduction_krw == 9000
+        assert jeju_q.net_refund_krw == 25000
+        assert "제주/도서산간" in jeju_q.reason_summary
 
         # Scenario 5B: CUST-0001 SKU-ELEC-001 recall return -> 0 KRW shipping + full refund + coupon restored
         ord1 = repo.get_customer_order("CUST-0001", "ORD-20260812-0001")
@@ -175,6 +213,98 @@ def test_partial_return_shipping_reversal_and_recall_free_refund() -> None:
         assert recall_q.policy_ref == "policies/recall-elec-001-customer-notice.md"
     finally:
         repo.close()
+
+
+def test_coupon_expiration_return_caps_default_variant_sort_and_runtime_secret() -> None:
+    ds = generate_shop_dataset(SEED)
+    expired_cp = dict(ds.coupons[0], expires_at="2020-01-01")
+    active_cp = dict(ds.coupons[0], expires_at="2027-06-30")
+    sample_items = [{"unit_price_krw": 100_000, "quantity": 1, "category_l1": "living"}]
+    assert compute_coupon_discount(coupon=expired_cp, items=sample_items, membership_tier="vip", as_of=date(2026, 12, 24)) == 0
+    assert compute_coupon_discount(coupon=active_cp, items=sample_items, membership_tier="vip", as_of=date(2026, 12, 24)) == 15_000
+
+    # Full change-of-mind return on coupon order must never refund more than final_paid_krw
+    coupon_order = {
+        "order_id": "ORD-CP-01",
+        "channel_id": "own_app",
+        "postal_code": "06134",
+        "shipping_fee_krw": 0,
+        "remote_surcharge_krw": 0,
+        "coupon_code": "VIP15_CART",
+        "coupon_discount_krw": 15_000,
+        "final_paid_krw": 85_000,
+        "items": [
+            {"order_item_id": "I1", "line_total_krw": 60_000},
+            {"order_item_id": "I2", "line_total_krw": 40_000},
+        ],
+    }
+    full_ret = calculate_return_refund(
+        order=coupon_order,
+        return_item_ids=["I1", "I2"],
+        reason="change_of_mind",
+    )
+    assert full_ret.net_refund_krw == 79_000
+    assert full_ret.net_refund_krw <= coupon_order["final_paid_krw"]
+    assert full_ret.coupon_restored is True
+
+    # Partial return breaking coupon min_order_krw (50,000) reclaims coupon discount
+    partial_break = calculate_return_refund(
+        order=coupon_order,
+        return_item_ids=["I1"],
+        reason="change_of_mind",
+        coupon={"min_order_krw": 50_000},
+    )
+    assert partial_break.net_refund_krw == 39_000
+
+    # Mixed-category order with LIVING10K: returning living item leaves 0 living (<45,000) -> full clawback
+    mixed_cat_order = {
+        "order_id": "ORD-MIX-01",
+        "channel_id": "own_app",
+        "postal_code": "06134",
+        "shipping_fee_krw": 0,
+        "remote_surcharge_krw": 0,
+        "coupon_code": "LIVING10K",
+        "coupon_discount_krw": 10_000,
+        "final_paid_krw": 91_000,
+        "items": [
+            {"order_item_id": "M1", "category_l1": "living", "line_total_krw": 51_000},
+            {"order_item_id": "M2", "category_l1": "electronics", "line_total_krw": 50_000},
+        ],
+    }
+    cat_ret = calculate_return_refund(
+        order=mixed_cat_order,
+        return_item_ids=["M1"],
+        reason="change_of_mind",
+        coupon={"category_l1": "living", "min_order_krw": 45_000},
+    )
+    assert cat_ret.return_shipping_deduction_krw == 3_000
+    assert cat_ret.net_refund_krw == 38_000  # 51,000 - 10,000 clawback - 3,000 pickup shipping
+
+    # Default variant ordering puts base list_price_krw variant first
+    repo = _seeded_repo()
+    try:
+        detail = repo.get_product_detail("SKU-LIV-003")
+        assert detail is not None
+        assert detail["variants"][0]["price_krw"] == detail["list_price_krw"] == 48_000
+
+        # Idempotency key is scoped per customer_id (never leaks another customer's order)
+        with pytest.raises(CheckoutError, match="Cart is empty"):
+            repo.checkout_cart(
+                customer_id="CUST-0002",
+                membership_tier="gold",
+                expected_cart_hash="fakehash",
+                idempotency_key="seed-ORD-20260812-0001",
+            )
+    finally:
+        repo.close()
+
+    # Fail-closed SESSION_SECRET check for non-local / live runtimes
+    validate_session_secret_for_runtime(backend="sqlite", live_mode=False, secret="")
+    with pytest.raises(RuntimeError, match="SESSION_SECRET"):
+        validate_session_secret_for_runtime(backend="firestore", live_mode=False, secret="")
+    with pytest.raises(RuntimeError, match="SESSION_SECRET"):
+        validate_session_secret_for_runtime(backend="sqlite", live_mode=True, secret=DEFAULT_SESSION_SECRET)
+    validate_session_secret_for_runtime(backend="firestore", live_mode=True, secret="s" * 24)
 
 
 def test_session_auth_bola_isolation_and_10thread_oversell_and_coupon_races(tmp_path: Path) -> None:

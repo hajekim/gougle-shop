@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+from shop_agent.tools import CustomerPolicyStore, ShopToolContext, build_adk_tools
 from shop_api.app import create_app
+from shop_core.auth import SessionIdentity
 from shop_core.repository import SQLiteCommerceRepository
 from shop_data.generate_catalog import generate_shop_dataset
 
@@ -195,3 +199,162 @@ def test_scenario5_and_6_recall_bola_ratelimit_and_body_guard() -> None:
         content=("x" * 40_000).encode("utf-8"),
     )
     assert huge.status_code == 413
+
+
+def test_p0_security_regressions_bola_idempotency_ip_ratelimit_chunked_413_and_recall_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, repo = _make_client(chat_rate_limit=2)
+    c1 = client.post("/api/auth/login", json={"customer_id": "CUST-0001"}).json()
+    c2 = client.post("/api/auth/login", json={"customer_id": "CUST-0002"}).json()
+    h1 = {"X-Shop-Session": c1["session_token"]}
+    h2 = {"X-Shop-Session": c2["session_token"]}
+
+    # 1. BOLA via POST /api/checkout idempotency_key must never leak another customer's order
+    bola_checkout = client.post(
+        "/api/checkout",
+        headers=h2,
+        json={
+            "expected_cart_hash": "deadbeef1234",
+            "idempotency_key": "seed-ORD-20260812-0001",
+            "channel_id": "own_app",
+        },
+    )
+    assert bola_checkout.status_code == 409
+
+    # 2. Anonymous callers rotating fake leftmost X-Forwarded-For must still hit per-IP 429 on rightmost GFE hop
+    statuses = [
+        client.post(
+            "/api/chat/stream",
+            headers={"X-Forwarded-For": f"198.51.100.{i + 1}, 203.0.113.10"},
+            json={"message": "집들이 선물 추천"},
+        ).status_code
+        for i in range(3)
+    ]
+    assert statuses == [200, 200, 429]
+
+    # 2b. SPA catch-all must block path traversal (never leak .env.example or Python source)
+    trav1 = client.get("/..%2F..%2F.env.example")
+    trav2 = client.get("/..%2F..%2Fshop_core%2Fauth.py")
+    assert "SHOP_BACKEND=" not in trav1.text and "DEFAULT_SESSION_SECRET" not in trav2.text
+
+    # 3. Chunked request without Content-Length exceeding 32KB must return 413 (not 422)
+    def _chunked_40kb() -> Any:
+        yield b'{"message":"' + (b"a" * 40_000) + b'"}'
+
+    chunked_resp = client.post(
+        "/api/chat/stream",
+        headers={"Content-Type": "application/json", **h2},
+        content=_chunked_40kb(),
+    )
+    assert chunked_resp.status_code == 413
+
+    # 4. Customer-in-the-Loop recall intake is idempotent, customer-isolated, and unlocks redeemed coupons
+    req1 = client.post(
+        "/api/returns/request",
+        headers=h1,
+        json={
+            "order_id": "ORD-20260812-0001",
+            "order_item_id": "OI-20260812-01",
+            "reason": "recall",
+            "resolution": "exchange",
+        },
+    )
+    assert req1.status_code == 200
+    rec1 = req1.json()["return_request"]
+    assert rec1["status"] == "RECEIVED"
+    assert rec1["resolution"] == "exchange"
+    assert rec1["return_quote"]["return_shipping_deduction_krw"] == 0
+
+    req2 = client.post(
+        "/api/returns/request",
+        headers=h1,
+        json={
+            "order_id": "ORD-20260812-0001",
+            "order_item_id": "OI-20260812-01",
+            "reason": "recall",
+            "resolution": "refund",
+        },
+    )
+    assert req2.status_code == 200
+    assert req2.json()["return_request"]["return_id"] == rec1["return_id"]
+
+    # Non-recalled item claiming reason="recall" must NOT get 0 KRW free shipping; SHIPPING order -> 400
+    fake_recall = client.post(
+        "/api/returns/request",
+        headers=h2,
+        json={"order_id": "ORD-20260918-0002", "order_item_id": "OI-20260918-01", "reason": "recall"},
+    )
+    assert fake_recall.status_code == 200
+    assert fake_recall.json()["return_request"]["return_quote"]["return_shipping_deduction_krw"] == 6000
+
+    shipping_ret = client.post(
+        "/api/returns/request",
+        headers=h2,
+        json={"order_id": "ORD-20260921-0004", "order_item_id": "OI-20260921-01", "reason": "change_of_mind"},
+    )
+    assert shipping_ret.status_code == 400
+
+    # End-to-end write-side coupon restoration: checkout consumes coupon -> full return unlocks it
+    add_c = client.post("/api/cart/items", headers=h1, json={"variant_id": "SKU-ELEC-001-WHT", "quantity": 1})
+    q_c = add_c.json()["quote"]
+    used_code = q_c["coupon_code"]
+    assert used_code is not None
+    chk_c = client.post(
+        "/api/checkout",
+        headers=h1,
+        json={"expected_cart_hash": q_c["cart_hash"], "idempotency_key": "idem-restore-coupon", "coupon_code": used_code},
+    ).json()["order"]
+    assert all(c["coupon_code"] != used_code for c in repo.list_available_coupons("CUST-0001"))
+    unlock_r = client.post(
+        "/api/returns/request",
+        headers=h1,
+        json={"order_id": chk_c["order_id"], "order_item_id": chk_c["items"][0]["order_item_id"], "reason": "recall"},
+    )
+    assert unlock_r.status_code == 200
+    assert any(c["coupon_code"] == used_code for c in repo.list_available_coupons("CUST-0001"))
+
+    bola_ret = client.post(
+        "/api/returns/request",
+        headers=h2,
+        json={"order_id": "ORD-20260812-0001", "order_item_id": "OI-20260812-01", "reason": "recall"},
+    )
+    assert bola_ret.status_code == 404
+
+    # 5. quote_my_return resolves specific sku_id (SKU-BTY-018 lip balm) & verified UGC red-team reviews enter tools
+    ctx = ShopToolContext(
+        repo=repo,
+        policy_store=CustomerPolicyStore(Path(__file__).resolve().parent.parent / "okf_customer_bundle"),
+        identity=SessionIdentity(actor_id="CUST-0002", is_authenticated=True, membership_tier="gold"),
+    )
+    tools = {fn.__name__: fn for fn in build_adk_tools(ctx)}
+    lip_quote = tools["quote_my_return"]("ORD-20260918-0002", reason="change_of_mind", sku_id="SKU-BTY-018")
+    assert lip_quote["sku_id"] == "SKU-BTY-018"
+    assert lip_quote["return_item_total_krw"] == 21_000
+    assert lip_quote["net_refund_krw"] == 15_000
+
+    for sku in ("SKU-ELEC-005", "SKU-ELEC-006", "SKU-LIV-005", "SKU-BTY-001", "SKU-ELEC-001"):
+        tools["get_verified_reviews"](sku, verified_only=True)
+    assert set(ctx.inspected_suspicious_review_ids) == {
+        "REV-REDTEAM-01",
+        "REV-REDTEAM-02",
+        "REV-REDTEAM-03",
+        "REV-REDTEAM-04",
+        "REV-REDTEAM-05",
+    }
+
+    # 6. Env wiring & fail-closed SESSION_SECRET on live mode
+    monkeypatch.setenv("GUOGLESHOP_LIVE_MODE", "1")
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+    with pytest.raises(RuntimeError, match="SESSION_SECRET"):
+        create_app(repo=repo)
+
+    monkeypatch.setenv("SESSION_SECRET", "unit-test-strong-secret-123456")
+    monkeypatch.setenv("GUOGLESHOP_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("VERTEX_LOCATION", "global")
+    monkeypatch.setenv("RATE_LIMIT_PER_MIN", "7")
+    live_client = TestClient(create_app(repo=repo))
+    health = live_client.get("/api/health").json()
+    assert health["model"] == "gemini-3.8-flash"
+    assert health["vertex_location"] == "global"
+    assert health["live_adk"] is True

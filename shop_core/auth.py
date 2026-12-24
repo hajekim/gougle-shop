@@ -22,8 +22,27 @@ class SessionIdentity:
 
 
 def _get_secret(secret: str | None = None) -> bytes:
-    raw = secret if secret is not None else os.environ.get("SESSION_SECRET", DEFAULT_SESSION_SECRET)
+    raw = (secret if secret is not None else os.environ.get("SESSION_SECRET", "")).strip()
+    if not raw:
+        raw = DEFAULT_SESSION_SECRET
     return raw.encode("utf-8")
+
+
+def validate_session_secret_for_runtime(
+    *,
+    backend: str,
+    live_mode: bool,
+    secret: str | None = None,
+) -> None:
+    """Fail closed when non-local/live runtime uses an empty or default SESSION_SECRET."""
+    if backend != "firestore" and not live_mode:
+        return
+    raw = (secret if secret is not None else os.environ.get("SESSION_SECRET", "")).strip()
+    if not raw or raw == DEFAULT_SESSION_SECRET or len(raw) < 16:
+        raise RuntimeError(
+            "SESSION_SECRET (>=16 chars, non-default) is required when "
+            "SHOP_BACKEND=firestore or GUOGLESHOP_LIVE_MODE=1."
+        )
 
 
 def mint_session_token(

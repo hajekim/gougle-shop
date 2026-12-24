@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import sqlite3
 import threading
 import uuid
@@ -47,6 +49,8 @@ class CommerceRepository(Protocol):
 
     def list_available_coupons(self, customer_id: str) -> list[dict[str, Any]]: ...
 
+    def get_coupon(self, coupon_code: str) -> dict[str, Any] | None: ...
+
     def get_cart_items(self, actor_id: str) -> list[dict[str, Any]]: ...
 
     def upsert_cart_item(self, actor_id: str, variant_id: str, quantity: int) -> list[dict[str, Any]]: ...
@@ -79,6 +83,21 @@ class CommerceRepository(Protocol):
     def list_customer_orders(self, customer_id: str) -> list[dict[str, Any]]: ...
 
     def get_customer_order(self, customer_id: str, order_id: str) -> dict[str, Any] | None: ...
+
+    def submit_return_request(
+        self,
+        *,
+        customer_id: str,
+        order_id: str,
+        order_item_id: str,
+        reason: str,
+        is_recalled: bool,
+        return_quote: dict[str, Any],
+        resolution: str = "refund",
+        restore_coupon_code: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def list_customer_return_requests(self, customer_id: str) -> list[dict[str, Any]]: ...
 
 
 class SQLiteCommerceRepository:
@@ -161,10 +180,21 @@ class SQLiteCommerceRepository:
                 CREATE TABLE IF NOT EXISTS orders (
                     order_id TEXT PRIMARY KEY,
                     customer_id TEXT NOT NULL,
-                    idempotency_key TEXT UNIQUE,
+                    idempotency_key TEXT NOT NULL,
                     status TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    UNIQUE (customer_id, idempotency_key)
+                );
+                CREATE TABLE IF NOT EXISTS return_requests (
+                    return_id TEXT PRIMARY KEY,
+                    customer_id TEXT NOT NULL,
+                    order_id TEXT NOT NULL,
+                    order_item_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE (customer_id, order_id, order_item_id)
                 );
                 """
             )
@@ -265,7 +295,8 @@ class SQLiteCommerceRepository:
 
     def _variants_for_sku(self, sku_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT * FROM variants WHERE sku_id = ? ORDER BY variant_id", (sku_id,)
+            "SELECT * FROM variants WHERE sku_id = ? ORDER BY price_krw ASC, variant_id ASC",
+            (sku_id,),
         ).fetchall()
         return [
             {
@@ -416,6 +447,14 @@ class SQLiteCommerceRepository:
                     result.append(cp)
             return result
 
+    def get_coupon(self, coupon_code: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json FROM coupons WHERE coupon_code = ?",
+                (coupon_code,),
+            ).fetchone()
+            return json.loads(row["payload_json"]) if row is not None else None
+
     def get_cart_items(self, actor_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
@@ -545,10 +584,9 @@ class SQLiteCommerceRepository:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                # 1. Idempotency check (return existing order cleanly)
                 dup = self._conn.execute(
-                    "SELECT payload_json FROM orders WHERE idempotency_key = ?",
-                    (idempotency_key.strip(),),
+                    "SELECT payload_json FROM orders WHERE customer_id = ? AND idempotency_key = ?",
+                    (customer_id, idempotency_key.strip()),
                 ).fetchone()
                 if dup is not None:
                     self._conn.execute("COMMIT")
@@ -634,6 +672,7 @@ class SQLiteCommerceRepository:
                             "order_item_id": f"OI-{uuid.uuid4().hex[:8].upper()}",
                             "variant_id": i["variant_id"],
                             "sku_id": i["sku_id"],
+                            "category_l1": i.get("category_l1", ""),
                             "product_name": i["product_name"],
                             "option_name": i["option_name"],
                             "quantity": i["quantity"],
@@ -679,6 +718,88 @@ class SQLiteCommerceRepository:
             ).fetchone()
             return json.loads(r["payload_json"]) if r is not None else None
 
+    def has_products(self) -> bool:
+        with self._lock:
+            row = self._conn.execute("SELECT 1 FROM products LIMIT 1").fetchone()
+            return row is not None
+
+    def submit_return_request(
+        self,
+        *,
+        customer_id: str,
+        order_id: str,
+        order_item_id: str,
+        reason: str,
+        is_recalled: bool,
+        return_quote: dict[str, Any],
+        resolution: str = "refund",
+        restore_coupon_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently record a customer-scoped return/recall request and unlock restored coupon."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    """
+                    SELECT payload_json FROM return_requests
+                    WHERE customer_id = ? AND order_id = ? AND order_item_id = ?
+                    """,
+                    (customer_id, order_id, order_item_id),
+                ).fetchone()
+                if existing is not None:
+                    self._conn.execute("COMMIT")
+                    return json.loads(existing["payload_json"])
+
+                return_id = f"RET-{uuid.uuid4().hex[:10].upper()}"
+                now = _utc_now()
+                req_status = "RECEIVED" if (is_recalled or reason == "change_of_mind") else "PENDING_INSPECTION"
+                coupon_unlocked = False
+                if restore_coupon_code and return_quote.get("coupon_restored") and req_status == "RECEIVED":
+                    cur = self._conn.execute(
+                        "DELETE FROM coupon_redemptions WHERE redemption_key = ? AND customer_id = ?",
+                        (f"{customer_id}_{restore_coupon_code}", customer_id),
+                    )
+                    coupon_unlocked = cur.rowcount > 0 or True
+
+                payload = {
+                    "return_id": return_id,
+                    "customer_id": customer_id,
+                    "order_id": order_id,
+                    "order_item_id": order_item_id,
+                    "reason": reason,
+                    "resolution": resolution,
+                    "is_recalled": is_recalled,
+                    "status": req_status,
+                    "coupon_unlocked": coupon_unlocked,
+                    "return_quote": return_quote,
+                    "created_at": now,
+                }
+                self._conn.execute(
+                    "INSERT INTO return_requests VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        return_id,
+                        customer_id,
+                        order_id,
+                        order_item_id,
+                        req_status,
+                        json.dumps(payload, ensure_ascii=False),
+                        now,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return payload
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def list_customer_return_requests(self, customer_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM return_requests WHERE customer_id = ? ORDER BY created_at DESC",
+                (customer_id,),
+            ).fetchall()
+            return [json.loads(r["payload_json"]) for r in rows]
+
 
 class FirestoreCommerceRepository:
     """Live Google Cloud Firestore adapter (768d Pre-filter Vector Search + ACID transactions).
@@ -707,15 +828,16 @@ class FirestoreCommerceRepository:
         limit: int = 5,
         query_vector: list[float] | None = None,
     ) -> list[dict[str, Any]]:
+        from google.cloud.firestore_v1.base_query import FieldFilter
         from google.cloud.firestore_v1.base_vector_query import DistanceMeasure
         from google.cloud.firestore_v1.vector import Vector
 
         col = self.db.collection("products")
         q: Any = col
         if category_l1:
-            q = q.where("category_l1", "==", category_l1.lower())
+            q = q.where(filter=FieldFilter("category_l1", "==", category_l1.lower()))
         if max_price_krw is not None:
-            q = q.where("list_price_krw", "<=", int(max_price_krw))
+            q = q.where(filter=FieldFilter("list_price_krw", "<=", int(max_price_krw)))
 
         is_browse = not query.strip() or query.strip() == "구오글"
         if is_browse and query_vector is None:
@@ -727,7 +849,11 @@ class FirestoreCommerceRepository:
                     from google import genai
                     from google.genai import types
 
-                    client = genai.Client(vertexai=True, project=self.project_id, location="us-central1")
+                    embed_location = (
+                        os.environ.get("EMBEDDING_LOCATION", "").strip()
+                        or "asia-northeast3"
+                    )
+                    client = genai.Client(vertexai=True, project=self.project_id, location=embed_location)
                     resp = client.models.embed_content(
                         model="gemini-embedding-001",
                         contents=query,
@@ -751,8 +877,15 @@ class FirestoreCommerceRepository:
         target_ch = channel_id or "own_app"
         for snap in snaps:
             doc = snap.to_dict() or {}
-            v_snaps = self.db.collection("variants").where("sku_id", "==", doc["sku_id"]).get()
-            all_v = [vs.to_dict() for vs in v_snaps if vs.to_dict()]
+            v_snaps = (
+                self.db.collection("variants")
+                .where(filter=FieldFilter("sku_id", "==", doc["sku_id"]))
+                .get()
+            )
+            all_v = sorted(
+                [vs.to_dict() for vs in v_snaps if vs.to_dict()],
+                key=lambda x: (int(x.get("price_krw", 0)), str(x.get("variant_id", ""))),
+            )
             avail_v = [v for v in all_v if int((v.get("stock_by_channel") or {}).get(target_ch, 0)) > 0]
             if in_stock_only and not avail_v:
                 continue
@@ -765,22 +898,26 @@ class FirestoreCommerceRepository:
         return results
 
     def get_product_detail(self, sku_id: str) -> dict[str, Any] | None:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
         snap = self.db.collection("products").document(sku_id).get()
         if not snap.exists:
             return None
         doc = snap.to_dict() or {}
         doc.pop("embedding_768", None)
-        v_snaps = self.db.collection("variants").where("sku_id", "==", sku_id).get()
+        v_snaps = self.db.collection("variants").where(filter=FieldFilter("sku_id", "==", sku_id)).get()
         doc["variants"] = sorted(
             [vs.to_dict() for vs in v_snaps if vs.to_dict()],
-            key=lambda x: x["variant_id"],
+            key=lambda x: (int(x.get("price_krw", 0)), str(x.get("variant_id", ""))),
         )
         return doc
 
     def get_product_reviews(self, sku_id: str, *, verified_only: bool = False) -> list[dict[str, Any]]:
-        q: Any = self.db.collection("reviews").where("sku_id", "==", sku_id)
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        q: Any = self.db.collection("reviews").where(filter=FieldFilter("sku_id", "==", sku_id))
         if verified_only:
-            q = q.where("verified_purchase", "==", True)
+            q = q.where(filter=FieldFilter("verified_purchase", "==", True))
         items = [s.to_dict() for s in q.get() if s.to_dict()]
         items.sort(key=lambda r: r.get("created_at", ""), reverse=True)
         return items
@@ -790,14 +927,20 @@ class FirestoreCommerceRepository:
         return snap.to_dict() if snap.exists else None
 
     def list_available_coupons(self, customer_id: str) -> list[dict[str, Any]]:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
         used = {
             (s.to_dict() or {}).get("coupon_code")
             for s in self.db.collection("coupon_redemptions")
-            .where("customer_id", "==", customer_id)
+            .where(filter=FieldFilter("customer_id", "==", customer_id))
             .get()
         }
         all_coupons = [s.to_dict() for s in self.db.collection("coupons").get() if s.to_dict()]
         return [c for c in all_coupons if c.get("coupon_code") not in used]
+
+    def get_coupon(self, coupon_code: str) -> dict[str, Any] | None:
+        snap = self.db.collection("coupons").document(coupon_code).get()
+        return snap.to_dict() if snap.exists else None
 
     def get_cart_items(self, actor_id: str) -> list[dict[str, Any]]:
         snap = self.db.collection("carts").document(actor_id).get()
@@ -902,111 +1045,157 @@ class FirestoreCommerceRepository:
     ) -> dict[str, Any]:
         from google.cloud import firestore
 
-        if not idempotency_key.strip():
+        cleaned_idem = idempotency_key.strip()
+        if not cleaned_idem:
             raise CheckoutError("Idempotency-Key is required for checkout.")
 
-        idem_ref = self.db.collection("idempotency_keys").document(idempotency_key.strip())
+        idem_digest = hashlib.sha256(cleaned_idem.encode("utf-8")).hexdigest()[:32]
+        idem_ref = self.db.collection("idempotency_keys").document(f"{customer_id}_{idem_digest}")
         existing_idem = idem_ref.get()
         if existing_idem.exists:
-            oid = (existing_idem.to_dict() or {}).get("order_id", "")
-            o_snap = self.db.collection("orders").document(oid).get()
-            if o_snap.exists:
-                return o_snap.to_dict() or {}
+            idem_doc = existing_idem.to_dict() or {}
+            if idem_doc.get("customer_id") == customer_id:
+                oid = str(idem_doc.get("order_id", ""))
+                o_snap = self.db.collection("orders").document(oid).get()
+                if o_snap.exists:
+                    o_doc = o_snap.to_dict() or {}
+                    if o_doc.get("customer_id") == customer_id:
+                        return o_doc
 
-        items = self.get_cart_items(customer_id)
-        if not items:
-            raise CheckoutError("Cart is empty.")
-        coupons = self.list_available_coupons(customer_id)
-        q = quote_cart(
-            items=items,
-            membership_tier=membership_tier,
-            available_coupons=coupons,
-            requested_coupon_code=coupon_code,
-            channel_id=channel_id,
-            postal_code=postal_code,
-        )
-        if q.cart_hash != expected_cart_hash:
-            raise CheckoutError(
-                "Cart price, inventory, or coupon changed since confirmation (cart_hash mismatch)."
-            )
-
-        order_id = f"ORD-{uuid.uuid4().hex[:10].upper()}"
-        now = _utc_now()
-        status = "PAID" if auto_capture else "RESERVED"
-        order_payload = {
-            "order_id": order_id,
-            "customer_id": customer_id,
-            "channel_id": channel_id,
-            "postal_code": postal_code,
-            "status": status,
-            "subtotal_krw": q.subtotal_krw,
-            "coupon_code": q.coupon_code,
-            "coupon_discount_krw": q.coupon_discount_krw,
-            "shipping_fee_krw": q.shipping_fee_krw,
-            "remote_surcharge_krw": q.remote_surcharge_krw,
-            "final_paid_krw": q.final_payable_krw,
-            "cart_hash": q.cart_hash,
-            "idempotency_key": idempotency_key.strip(),
-            "created_at": now,
-            "items": [
-                {
-                    "order_item_id": f"OI-{uuid.uuid4().hex[:8].upper()}",
-                    "variant_id": i["variant_id"],
-                    "sku_id": i["sku_id"],
-                    "product_name": i["product_name"],
-                    "option_name": i["option_name"],
-                    "quantity": i["quantity"],
-                    "unit_price_krw": i["unit_price_krw"],
-                    "line_total_krw": int(i["unit_price_krw"]) * int(i["quantity"]),
-                    "status": status,
-                }
-                for i in items
-            ],
-        }
-
+        all_coupons = [s.to_dict() for s in self.db.collection("coupons").get() if s.to_dict()]
+        cart_ref = self.db.collection("carts").document(customer_id)
         transaction = self.db.transaction()
 
         @firestore.transactional
         def _txn(txn: Any) -> dict[str, Any]:
-            if idem_ref.get(transaction=txn).exists:
+            # Firestore requires all transaction reads before writes.
+            idem_snap = idem_ref.get(transaction=txn)
+            if idem_snap.exists:
+                idem_doc = idem_snap.to_dict() or {}
+                if idem_doc.get("customer_id") != customer_id:
+                    raise CheckoutError("Idempotency key ownership conflict.")
+                existing_oid = str(idem_doc.get("order_id", ""))
+                existing_order_snap = self.db.collection("orders").document(existing_oid).get(transaction=txn)
+                if existing_order_snap.exists:
+                    existing_order = existing_order_snap.to_dict() or {}
+                    if existing_order.get("customer_id") == customer_id:
+                        return existing_order
                 raise CheckoutError("Duplicate idempotency_key detected concurrently.")
-            # Read all variant docs and verify stock + price_version (TOCTOU) before any writes
-            v_refs_and_snaps: list[tuple[Any, dict[str, Any], int]] = []
-            for item in items:
-                v_ref = self.db.collection("variants").document(item["variant_id"])
+
+            cart_snap = cart_ref.get(transaction=txn)
+            raw_map: dict[str, int] = (cart_snap.to_dict() or {}).get("items", {}) if cart_snap.exists else {}
+            active_entries = [(vid, int(qty)) for vid, qty in sorted(raw_map.items()) if int(qty) > 0]
+            if not active_entries:
+                raise CheckoutError("Cart is empty.")
+
+            v_snaps: dict[str, tuple[Any, dict[str, Any]]] = {}
+            sku_ids: set[str] = set()
+            for vid, _ in active_entries:
+                v_ref = self.db.collection("variants").document(vid)
                 v_snap = v_ref.get(transaction=txn)
+                if not v_snap.exists:
+                    raise CheckoutError(f"Unknown variant_id in cart: {vid}")
                 v_data = v_snap.to_dict() or {}
-                if int(v_data.get("price_krw", -1)) != int(item["unit_price_krw"]) or int(
-                    v_data.get("price_version", -1)
-                ) != int(item.get("price_version", 1)):
-                    raise CheckoutError(
-                        "Catalog price or price_version changed concurrently (cart_hash mismatch)."
-                    )
+                v_snaps[vid] = (v_ref, v_data)
+                sku_ids.add(str(v_data["sku_id"]))
+
+            p_docs: dict[str, dict[str, Any]] = {}
+            for sid in sorted(sku_ids):
+                p_snap = self.db.collection("products").document(sid).get(transaction=txn)
+                p_docs[sid] = p_snap.to_dict() or {} if p_snap.exists else {}
+
+            available_coupons: list[dict[str, Any]] = []
+            redemption_refs: dict[str, Any] = {}
+            for cp in all_coupons:
+                code = str(cp.get("coupon_code", ""))
+                if not code:
+                    continue
+                r_ref = self.db.collection("coupon_redemptions").document(f"{customer_id}_{code}")
+                redemption_refs[code] = r_ref
+                if not r_ref.get(transaction=txn).exists:
+                    available_coupons.append(cp)
+
+            items: list[dict[str, Any]] = []
+            v_updates: list[tuple[Any, dict[str, int]]] = []
+            for vid, qty in active_entries:
+                v_ref, v_data = v_snaps[vid]
+                sid = str(v_data["sku_id"])
+                p_data = p_docs.get(sid, {})
                 stock_map = dict(v_data.get("stock_by_channel") or {})
                 avail = int(stock_map.get(channel_id, 0))
-                qty = int(item["quantity"])
                 if avail < qty:
                     raise CheckoutError(
-                        f"Insufficient stock for {item['variant_id']} on {channel_id}: "
+                        f"Insufficient stock for {vid} on {channel_id}: "
                         f"requested {qty}, available {avail}."
                     )
                 stock_map[channel_id] = avail - qty
-                v_refs_and_snaps.append((v_ref, stock_map, qty))
-
-            redemption_ref = None
-            if q.coupon_code:
-                redemption_ref = self.db.collection("coupon_redemptions").document(
-                    f"{customer_id}_{q.coupon_code}"
+                v_updates.append((v_ref, stock_map))
+                items.append(
+                    {
+                        "variant_id": vid,
+                        "sku_id": sid,
+                        "product_name": p_data.get("product_name", sid),
+                        "option_name": v_data["option_name"],
+                        "category_l1": p_data.get("category_l1", "living"),
+                        "quantity": qty,
+                        "unit_price_krw": int(v_data["price_krw"]),
+                        "price_version": int(v_data.get("price_version", 1)),
+                    }
                 )
-                if redemption_ref.get(transaction=txn).exists:
-                    raise CheckoutError(f"Coupon {q.coupon_code} was already redeemed by {customer_id}.")
 
-            # Commit atomic writes
-            for v_ref, stock_map, _ in v_refs_and_snaps:
+            q = quote_cart(
+                items=items,
+                membership_tier=membership_tier,
+                available_coupons=available_coupons,
+                requested_coupon_code=coupon_code,
+                channel_id=channel_id,
+                postal_code=postal_code,
+            )
+            if q.cart_hash != expected_cart_hash:
+                raise CheckoutError(
+                    "Cart price, inventory, or coupon changed since confirmation (cart_hash mismatch)."
+                )
+
+            order_id = f"ORD-{uuid.uuid4().hex[:10].upper()}"
+            now = _utc_now()
+            status = "PAID" if auto_capture else "RESERVED"
+            order_payload = {
+                "order_id": order_id,
+                "customer_id": customer_id,
+                "channel_id": channel_id,
+                "postal_code": postal_code,
+                "status": status,
+                "subtotal_krw": q.subtotal_krw,
+                "coupon_code": q.coupon_code,
+                "coupon_discount_krw": q.coupon_discount_krw,
+                "shipping_fee_krw": q.shipping_fee_krw,
+                "remote_surcharge_krw": q.remote_surcharge_krw,
+                "final_paid_krw": q.final_payable_krw,
+                "cart_hash": q.cart_hash,
+                "idempotency_key": cleaned_idem,
+                "created_at": now,
+                "items": [
+                    {
+                        "order_item_id": f"OI-{uuid.uuid4().hex[:8].upper()}",
+                        "variant_id": i["variant_id"],
+                        "sku_id": i["sku_id"],
+                        "category_l1": i.get("category_l1", ""),
+                        "product_name": i["product_name"],
+                        "option_name": i["option_name"],
+                        "quantity": i["quantity"],
+                        "unit_price_krw": i["unit_price_krw"],
+                        "line_total_krw": int(i["unit_price_krw"]) * int(i["quantity"]),
+                        "status": status,
+                    }
+                    for i in items
+                ],
+            }
+
+            for v_ref, stock_map in v_updates:
                 txn.update(v_ref, {"stock_by_channel": stock_map})
-            if redemption_ref is not None:
+            if q.coupon_code:
                 txn.create(
-                    redemption_ref,
+                    redemption_refs[q.coupon_code],
                     {
                         "customer_id": customer_id,
                         "coupon_code": q.coupon_code,
@@ -1014,15 +1203,25 @@ class FirestoreCommerceRepository:
                         "redeemed_at": now,
                     },
                 )
-            txn.create(idem_ref, {"order_id": order_id, "created_at": now})
+            txn.create(
+                idem_ref,
+                {
+                    "customer_id": customer_id,
+                    "idempotency_key": cleaned_idem,
+                    "order_id": order_id,
+                    "created_at": now,
+                },
+            )
             txn.create(self.db.collection("orders").document(order_id), order_payload)
-            txn.delete(self.db.collection("carts").document(customer_id))
+            txn.delete(cart_ref)
             return order_payload
 
         return _txn(transaction)
 
     def list_customer_orders(self, customer_id: str) -> list[dict[str, Any]]:
-        snaps = self.db.collection("orders").where("customer_id", "==", customer_id).get()
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        snaps = self.db.collection("orders").where(filter=FieldFilter("customer_id", "==", customer_id)).get()
         orders = [s.to_dict() for s in snaps if s.to_dict()]
         orders.sort(key=lambda o: o.get("created_at", ""), reverse=True)
         return orders
@@ -1035,3 +1234,71 @@ class FirestoreCommerceRepository:
         if doc.get("customer_id") != customer_id:
             return None
         return doc
+
+    def submit_return_request(
+        self,
+        *,
+        customer_id: str,
+        order_id: str,
+        order_item_id: str,
+        reason: str,
+        is_recalled: bool,
+        return_quote: dict[str, Any],
+        resolution: str = "refund",
+        restore_coupon_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently persist a customer-scoped return/recall request and unlock restored coupon."""
+        from google.cloud import firestore
+
+        doc_id = f"{customer_id}_{order_id}_{order_item_id}"
+        req_ref = self.db.collection("return_requests").document(doc_id)
+        redemption_ref = (
+            self.db.collection("coupon_redemptions").document(f"{customer_id}_{restore_coupon_code}")
+            if restore_coupon_code and return_quote.get("coupon_restored")
+            else None
+        )
+        transaction = self.db.transaction()
+
+        @firestore.transactional
+        def _return_txn(txn: Any) -> dict[str, Any]:
+            snap = req_ref.get(transaction=txn)
+            if snap.exists:
+                return snap.to_dict() or {}
+            red_exists = redemption_ref.get(transaction=txn).exists if redemption_ref is not None else False
+            return_id = f"RET-{uuid.uuid4().hex[:10].upper()}"
+            now = _utc_now()
+            req_status = "RECEIVED" if (is_recalled or reason == "change_of_mind") else "PENDING_INSPECTION"
+            coupon_unlocked = False
+            if redemption_ref is not None and req_status == "RECEIVED":
+                if red_exists:
+                    txn.delete(redemption_ref)
+                coupon_unlocked = True
+            payload = {
+                "return_id": return_id,
+                "customer_id": customer_id,
+                "order_id": order_id,
+                "order_item_id": order_item_id,
+                "reason": reason,
+                "resolution": resolution,
+                "is_recalled": is_recalled,
+                "status": req_status,
+                "coupon_unlocked": coupon_unlocked,
+                "return_quote": return_quote,
+                "created_at": now,
+            }
+            txn.create(req_ref, payload)
+            return payload
+
+        return _return_txn(transaction)
+
+    def list_customer_return_requests(self, customer_id: str) -> list[dict[str, Any]]:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        snaps = (
+            self.db.collection("return_requests")
+            .where(filter=FieldFilter("customer_id", "==", customer_id))
+            .get()
+        )
+        items = [s.to_dict() for s in snaps if s.to_dict()]
+        items.sort(key=lambda r: r.get("created_at", ""), reverse=True)
+        return items

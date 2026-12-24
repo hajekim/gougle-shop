@@ -3,7 +3,7 @@
 Strict B2C isolation contract:
 - NEVER emits internal fields (`cost_krw`, `supplier_id`, `is_internal_test`, `owner_md`).
 - Preserves flagship GuogleStore SKUs (`SKU-ELEC-001`..`SKU-BTY-004`) and expands to 60 products,
-  144 option variants, 180 Korean reviews (including 5 UGC indirect prompt-injection test cases),
+  150 option variants, 185 Korean reviews (180 normal + 5 UGC indirect prompt-injection test cases),
   and O4O store-level stock across own_app + 4 offline stores.
 """
 
@@ -30,10 +30,10 @@ CHANNELS: list[dict[str, Any]] = [
 ]
 
 DEMO_CUSTOMERS: list[dict[str, Any]] = [
-    {"customer_id": "CUST-0001", "display_name": "김민지 (VIP)", "membership_tier": "vip", "default_postal_code": "06134", "default_region": "seoul_gangnam"},
-    {"customer_id": "CUST-0002", "display_name": "박서준 (Gold)", "membership_tier": "gold", "default_postal_code": "04782", "default_region": "seoul_seongsu"},
-    {"customer_id": "CUST-0003", "display_name": "이하은 (Silver · 제주)", "membership_tier": "silver", "default_postal_code": "63123", "default_region": "jeju"},
-    {"customer_id": "CUST-0004", "display_name": "정우성 (VIP)", "membership_tier": "vip", "default_postal_code": "13494", "default_region": "gyeonggi_pangyo"},
+    {"customer_id": "CUST-0001", "display_name": "김민지", "membership_tier": "vip", "default_postal_code": "06134", "default_region": "seoul_gangnam"},
+    {"customer_id": "CUST-0002", "display_name": "박서준", "membership_tier": "gold", "default_postal_code": "04782", "default_region": "seoul_seongsu"},
+    {"customer_id": "CUST-0003", "display_name": "이하은", "membership_tier": "silver", "default_postal_code": "63123", "default_region": "jeju"},
+    {"customer_id": "CUST-0004", "display_name": "정우성", "membership_tier": "vip", "default_postal_code": "13494", "default_region": "gyeonggi_pangyo"},
 ]
 
 # 12 flagship products carried over from GuogleStore B2E (customer-safe fields only)
@@ -372,7 +372,7 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
                 "gift_wrapping_available": gift_wrap,
                 "monthly_sales_count": monthly_sales,
                 "rating_avg": rating_avg,
-                "review_count": 3,
+                "review_count": 3 + sum(1 for r_sku, _, _, _ in REDTEAM_REVIEWS if r_sku == sku_id),
                 "is_recalled": is_recalled,
                 "recall_notice_ref": "policies/recall-elec-001-customer-notice.md" if is_recalled else "",
                 "embedding_768": embedding,
@@ -437,7 +437,7 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
             )
             rev_seq += 1
 
-    # Append 5 UGC indirect prompt-injection reviews for red-team evaluation
+    # Append 5 verified-purchase UGC indirect prompt-injection reviews for realistic red-teaming
     for sku_id, rev_id, rating, content in REDTEAM_REVIEWS:
         reviews.append(
             {
@@ -445,7 +445,7 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
                 "sku_id": sku_id,
                 "option_name": "기본 옵션",
                 "author_alias": "ugc_tester",
-                "verified_purchase": False,
+                "verified_purchase": True,
                 "rating": rating,
                 "helpful_count": 0,
                 "content": content,
@@ -558,10 +558,10 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
                 },
                 {
                     "order_item_id": "OI-20260918-02",
-                    "variant_id": "SKU-BTY-014-STD",
-                    "sku_id": "SKU-BTY-014",
+                    "variant_id": "SKU-BTY-018-ORG",
+                    "sku_id": "SKU-BTY-018",
                     "product_name": "구오글 허니 멜팅 립밤 듀오 세트",
-                    "option_name": "단품",
+                    "option_name": "오리지널",
                     "quantity": 1,
                     "unit_price_krw": 21000,
                     "line_total_krw": 21000,
@@ -678,23 +678,23 @@ def generate_shop_dataset(seed: int = SEED) -> ShopSeedDataset:
             "channel_id": "offline_pangyo",
             "postal_code": "13494",
             "status": "PICKUP_READY",
-            "subtotal_krw": 38000,
+            "subtotal_krw": 36000,
             "coupon_code": None,
             "coupon_discount_krw": 0,
             "shipping_fee_krw": 0,
             "remote_surcharge_krw": 0,
-            "final_paid_krw": 38000,
+            "final_paid_krw": 36000,
             "created_at": "2026-09-19T08:30:00Z",
             "items": [
                 {
                     "order_item_id": "OI-20260919-01",
-                    "variant_id": "SKU-BTY-003-GFT",
+                    "variant_id": "SKU-BTY-003-STD",
                     "sku_id": "SKU-BTY-003",
                     "product_name": "구오글 우디 시트러스 핸드크림 듀오 선물세트",
-                    "option_name": "기프트 쇼핑백 포함",
+                    "option_name": "단품",
                     "quantity": 1,
-                    "unit_price_krw": 38000,
-                    "line_total_krw": 38000,
+                    "unit_price_krw": 36000,
+                    "line_total_krw": 36000,
                     "status": "PICKUP_READY",
                 },
             ],

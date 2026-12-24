@@ -14,9 +14,25 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
       - run: |
           uv venv --python 3.13 .venv
           uv pip install --python .venv/bin/python -e .
       - run: .venv/bin/python -m shop_data.generate_catalog --out-dir generated
       - run: .venv/bin/python -m shop_data.validate_customer_okf okf_customer_bundle --manifest-out generated/okf_customer_manifest.json
       - run: .venv/bin/python -m pytest tests/ -v
+      - run: .venv/bin/python -m eval.run_b2c_eval
+      - run: |
+          set -euo pipefail
+          set -a
+          source .env.example
+          set +a
+          .venv/bin/python -m shop_data.seed_firestore --help >/dev/null
+      - working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build

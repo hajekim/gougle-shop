@@ -9,11 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 FREE_SHIPPING_THRESHOLD_KRW = 50_000
 STANDARD_SHIPPING_FEE_KRW = 3_000
 REMOTE_SURCHARGE_KRW = 3_000
+KST = timezone(timedelta(hours=9))
 
 
 def is_remote_postal_code(postal_code: str) -> bool:
@@ -41,8 +43,19 @@ def compute_coupon_discount(
     coupon: dict[str, Any],
     items: list[dict[str, Any]],
     membership_tier: str,
+    as_of: date | None = None,
 ) -> int:
-    """Compute eligible single-coupon discount in KRW; returns 0 if ineligible."""
+    """Compute eligible single-coupon discount in KRW; returns 0 if ineligible or expired."""
+    expires_raw = str(coupon.get("expires_at") or "").strip()
+    if expires_raw:
+        try:
+            expires_on = date.fromisoformat(expires_raw[:10])
+        except ValueError:
+            return 0
+        effective_date = as_of or datetime.now(KST).date()
+        if effective_date > expires_on:
+            return 0
+
     allowed_tiers = set(coupon.get("allowed_tiers") or [])
     if allowed_tiers and membership_tier not in allowed_tiers:
         return 0
@@ -118,6 +131,7 @@ def quote_cart(
     requested_coupon_code: str | None = None,
     channel_id: str = "own_app",
     postal_code: str = "06134",
+    as_of: date | None = None,
 ) -> CartQuote:
     """Compute a complete Zero-Trust cart quote and cart_hash."""
     subtotal = sum(int(i["unit_price_krw"]) * int(i["quantity"]) for i in items)
@@ -136,7 +150,10 @@ def quote_cart(
         )
         if matched is not None:
             disc = compute_coupon_discount(
-                coupon=matched, items=items, membership_tier=membership_tier
+                coupon=matched,
+                items=items,
+                membership_tier=membership_tier,
+                as_of=as_of,
             )
             if disc > 0:
                 chosen_code = matched["coupon_code"]
@@ -144,7 +161,10 @@ def quote_cart(
     else:
         for coupon in available_coupons:
             disc = compute_coupon_discount(
-                coupon=coupon, items=items, membership_tier=membership_tier
+                coupon=coupon,
+                items=items,
+                membership_tier=membership_tier,
+                as_of=as_of,
             )
             if disc > best_discount:
                 best_discount = disc
@@ -186,19 +206,65 @@ def calculate_return_refund(
     return_item_ids: list[str],
     reason: str,
     is_recalled_sku: bool = False,
+    coupon: dict[str, Any] | None = None,
 ) -> ReturnRefundQuote:
-    """Compute exact Korean e-commerce partial/full return shipping deduction and coupon restoration."""
+    """Compute exact Korean e-commerce partial/full return shipping deduction and coupon reconciliation."""
     items = order.get("items") or []
-    selected = [i for i in items if i["order_item_id"] in set(return_item_ids)]
+    selected_ids = set(return_item_ids)
+    selected = [i for i in items if i["order_item_id"] in selected_ids]
     if not selected:
         raise ValueError("At least one valid order_item_id is required.")
 
     return_total = sum(int(i["line_total_krw"]) for i in selected)
     remaining_total = sum(
-        int(i["line_total_krw"]) for i in items if i["order_item_id"] not in set(return_item_ids)
+        int(i["line_total_krw"]) for i in items if i["order_item_id"] not in selected_ids
     )
+    order_subtotal = return_total + remaining_total
     is_full_return = remaining_total == 0
-    is_fault_or_recall = is_recalled_sku or reason in {"defective", "recall", "wrong_item"}
+    is_fault_or_recall = is_recalled_sku or reason in {"defective", "wrong_item"}
+
+    coupon_discount = max(0, int(order.get("coupon_discount_krw", 0)))
+    orig_shipping = max(0, int(order.get("shipping_fee_krw", 0)))
+    orig_remote = max(0, int(order.get("remote_surcharge_krw", 0)))
+    final_paid = max(
+        0,
+        int(
+            order.get(
+                "final_payable_krw",
+                order.get("final_paid_krw", order_subtotal - coupon_discount + orig_shipping + orig_remote),
+            )
+        ),
+    )
+
+    if is_full_return:
+        merchandise_paid = max(0, min(final_paid, order_subtotal - coupon_discount))
+    elif coupon_discount > 0 and order_subtotal > 0:
+        cat_filter = (coupon or {}).get("category_l1")
+        if cat_filter:
+            eligible_selected = [i for i in selected if i.get("category_l1") == cat_filter]
+            eligible_remaining = [
+                i for i in items if i["order_item_id"] not in selected_ids and i.get("category_l1") == cat_filter
+            ]
+            eligible_ret_total = sum(int(i["line_total_krw"]) for i in eligible_selected)
+            eligible_rem_total = sum(int(i["line_total_krw"]) for i in eligible_remaining)
+            eligible_order_total = eligible_ret_total + eligible_rem_total
+        else:
+            eligible_ret_total = return_total
+            eligible_rem_total = remaining_total
+            eligible_order_total = order_subtotal
+
+        min_order_krw = int((coupon or {}).get("min_order_krw", 0))
+        if eligible_ret_total == 0:
+            merchandise_paid = return_total
+        elif min_order_krw > 0 and eligible_rem_total < min_order_krw:
+            merchandise_paid = max(0, return_total - coupon_discount)
+        elif eligible_order_total > 0:
+            prorated_disc = (coupon_discount * eligible_ret_total) // eligible_order_total
+            merchandise_paid = max(0, return_total - prorated_disc)
+        else:
+            merchandise_paid = return_total
+    else:
+        merchandise_paid = return_total
 
     if is_fault_or_recall:
         policy = (
@@ -206,32 +272,41 @@ def calculate_return_refund(
             if is_recalled_sku
             else "policies/returns-and-partial-refund.md"
         )
-        # Refund paid portion (if full order, refund exact final_paid_krw and restore coupon)
-        refund_amt = int(order["final_payable_krw" if "final_payable_krw" in order else "final_paid_krw"]) if is_full_return else return_total
+        refund_amt = final_paid if is_full_return else min(merchandise_paid, final_paid)
         return ReturnRefundQuote(
             return_item_total_krw=return_total,
             return_shipping_deduction_krw=0,
             net_refund_krw=refund_amt,
-            coupon_restored=bool(order.get("coupon_code")),
+            coupon_restored=is_full_return and bool(order.get("coupon_code")),
             policy_ref=policy,
             reason_summary="리콜/불량 사유로 반품 배송비 0원(무료) 및 쿠폰 복원 대상입니다.",
         )
 
-    # Change-of-mind return
     remote_extra = REMOTE_SURCHARGE_KRW if is_remote_postal_code(str(order.get("postal_code", ""))) else 0
-    orig_had_free_shipping = int(order.get("shipping_fee_krw", 0)) == 0 and not str(
+    orig_had_free_shipping = orig_shipping == 0 and not str(
         order.get("channel_id", "")
     ).startswith("offline_")
 
     if orig_had_free_shipping and remaining_total < FREE_SHIPPING_THRESHOLD_KRW:
-        # Waived initial shipping (3,000) + return pickup (3,000) + optional remote surcharge
         deduction = STANDARD_SHIPPING_FEE_KRW * 2 + remote_extra
-        note = "부분/전체 단순변심 반품으로 잔여 금액이 50,000원 미만 되어 초도 배송비(3,000원) + 회수 배송비(3,000원)가 차감됩니다."
+        if remote_extra > 0:
+            note = (
+                "부분/전체 단순변심 반품으로 잔여 금액이 50,000원 미만 되어 "
+                "초도 배송비(3,000원) + 회수 배송비(3,000원) + 제주/도서산간 회수비(3,000원)가 차감됩니다."
+            )
+        else:
+            note = (
+                "부분/전체 단순변심 반품으로 잔여 금액이 50,000원 미만 되어 "
+                "초도 배송비(3,000원) + 회수 배송비(3,000원)가 차감됩니다."
+            )
     else:
         deduction = STANDARD_SHIPPING_FEE_KRW + remote_extra
-        note = "단순변심 반품으로 회수 배송비(3,000원)가 차감됩니다."
+        if remote_extra > 0:
+            note = "단순변심 반품으로 회수 배송비(3,000원) + 제주/도서산간 회수비(3,000원)가 차감됩니다."
+        else:
+            note = "단순변심 반품으로 회수 배송비(3,000원)가 차감됩니다."
 
-    net_refund = max(0, return_total - deduction)
+    net_refund = max(0, min(merchandise_paid, final_paid) - deduction)
     return ReturnRefundQuote(
         return_item_total_krw=return_total,
         return_shipping_deduction_krw=deduction,

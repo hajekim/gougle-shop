@@ -32,7 +32,7 @@ def seed_firestore(
     project_id: str,
     database: str = "(default)",
     live_embeddings: bool = False,
-    location: str = "us-central1",
+    location: str = "asia-northeast3",
 ) -> dict[str, int]:
     from google.cloud import firestore
     from google.cloud.firestore_v1.vector import Vector
@@ -82,19 +82,23 @@ def seed_firestore(
 
 
 def main() -> int:
+    default_location = os.environ.get("EMBEDDING_LOCATION", "").strip() or "asia-northeast3"
     parser = argparse.ArgumentParser(description="Seed GuogleShop B2C data into Cloud Firestore.")
     parser.add_argument("--project-id", default=os.environ.get("GOOGLE_CLOUD_PROJECT", ""))
-    parser.add_argument("--database", default=os.environ.get("FIRESTORE_DATABASE", "(default)"))
+    parser.add_argument("--database", default=os.environ.get("FIRESTORE_DATABASE", "") or "(default)")
     parser.add_argument("--live-embeddings", action="store_true")
-    parser.add_argument("--location", default="us-central1")
+    parser.add_argument("--location", default=default_location)
     args = parser.parse_args()
-    if not args.project_id:
+    project_id = args.project_id.strip()
+    database = args.database.strip() or "(default)"
+    location = args.location.strip() or "asia-northeast3"
+    if not project_id:
         raise SystemExit("ERROR: --project-id or GOOGLE_CLOUD_PROJECT is required.")
     summary = seed_firestore(
-        project_id=args.project_id,
-        database=args.database,
+        project_id=project_id,
+        database=database,
         live_embeddings=args.live_embeddings,
-        location=args.location,
+        location=location,
     )
     print(f"FIRESTORE_SEED_OK: {summary}")
     return 0
