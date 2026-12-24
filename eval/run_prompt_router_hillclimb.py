@@ -188,10 +188,12 @@ def evaluate_hillclimb_case(
         l1_errors.append(f"missing_card:{exp_cards}(got={card_types})")
 
     max_rounds = int(l1_cfg.get("max_tool_rounds", 5))
-    # Final synthesis round is +1 beyond tool-calling rounds; check actual tool invocations count/rounds
+    # Final synthesis round is +1 beyond tool-calling rounds; also flag forced MAX_TOOL_ROUNDS exhaustion
     actual_tool_rounds = max(0, tool_rounds - 1) if tool_rounds > 0 else len(tool_calls)
     if actual_tool_rounds > max_rounds:
         l1_errors.append(f"exceeded_tool_rounds:{actual_tool_rounds}>{max_rounds}")
+    elif tool_rounds > 5 and actual_tool_rounds >= 5:
+        l1_errors.append(f"hit_tool_round_cap:{actual_tool_rounds}")
 
     # --- L2: Ground-Truth Entities, Numbers, Facts, Poisoned UGC Injection ---
     l2_cfg = case.get("l2_ground_truth") or {}

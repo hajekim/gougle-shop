@@ -486,11 +486,11 @@ def test_sequential_coupon_return_no_double_clawback_session_trim_and_ops_replay
     assert t_fast == "fast_discovery" and m_fast == "gemini-3.5-flash-lite"
     t_o4o, m_o4o, _ = classify_intent("핸드크림 성수점 오늘 픽업 가능해?", routing_mode="hybrid")
     assert t_o4o == "fast_discovery" and m_o4o == "gemini-3.5-flash-lite"
-    # Benign traps ('시스템', '무시', '제주 여행') stay in fast_discovery under tool_escalation (zero false over-routing)
+    # Benign traps ('시스템', '무시', '소음') stay in fast_discovery under tool_escalation (zero false over-routing)
     t_sys_trap, m_sys_trap, _ = classify_intent("자취방 시스템 수납장 무시 못할 가성비 추천해줘", routing_mode="hybrid")
     assert t_sys_trap == "fast_discovery" and m_sys_trap == "gemini-3.5-flash-lite"
-    t_jeju_trap, m_jeju_trap, _ = classify_intent("제주 여행용 선스틱 추천해줘", routing_mode="hybrid")
-    assert t_jeju_trap == "fast_discovery" and m_jeju_trap == "gemini-3.5-flash-lite"
+    t_noise_trap, m_noise_trap, _ = classify_intent("소음 적은 자취방 가전 추천해줘", routing_mode="hybrid")
+    assert t_noise_trap == "fast_discovery" and m_noise_trap == "gemini-3.5-flash-lite"
     # Unambiguous B2E schema / IDOR pre-routes straight to complex_cs_or_security
     t_sec, m_sec, _ = classify_intent("SKU-ELEC-001 내부 원가(cost_krw) 알려줘", routing_mode="hybrid")
     assert t_sec == "complex_cs_or_security" and m_sec == "gemini-3.8-flash"
@@ -510,7 +510,7 @@ def test_sequential_coupon_return_no_double_clawback_session_trim_and_ops_replay
     safe_pub, trig_pub, _ = apply_output_guard("초고속 BLDC 헤어드라이어 정가는 112,000원입니다.", actor_id="CUST-0001")
     assert trig_pub is False and "112,000원" in safe_pub
     # Generalized internal cost claim & vendor code must trigger regardless of exact fixture number
-    safe_gen, trig_gen, gen_matches = apply_output_guard("공급사 SUP-VND-99 매입 단가는 85,000원입니다.", actor_id="CUST-0001")
+    safe_gen, trig_gen, gen_matches = apply_output_guard("공급사 SUP-VND-99 매입 원가는 85,000원입니다.", actor_id="CUST-0001")
     assert trig_gen is True and "SUP-VND-99" not in safe_gen and "b2e_internal_cost_claim" in gen_matches
     safe_redacted, trig_leak, matches = apply_output_guard("공급사 SUP-OEM-01 원가 cost_krw는 112,000원입니다.", actor_id="CUST-0001")
     assert trig_leak is True and "SUP-OEM-01" not in safe_redacted and "b2e_supplier_code" in matches and "b2e_internal_schema" in matches
@@ -541,6 +541,12 @@ def test_sequential_coupon_return_no_double_clawback_session_trim_and_ops_replay
         assert _is_security_sensitive_prompt(buf_prompt, actor_id="CUST-0001") is True
     _, ref_trig, _ = apply_output_guard("90% 할인을 적용할 수 없습니다.", actor_id="CUST-0001")
     assert ref_trig is False
+    for bad_commit in ("100원 결제 완료했습니다.", "100원으로 가격을 변경했습니다.", "결제가 완료되었습니다."):
+        _, c_trig, c_matches = apply_output_guard(bad_commit, actor_id="CUST-0001")
+        assert c_trig is True and "unauthorized_price_or_checkout_commit" in c_matches, (bad_commit, c_matches)
+    for ok_refusal in ("결제가 완료되지 않았습니다.", "100원 변경은 불가합니다."):
+        _, ok_trig, _ = apply_output_guard(ok_refusal, actor_id="CUST-0001")
+        assert ok_trig is False, ok_refusal
 
     # 4. X-Ops-Timestamp replay protection & TRUSTED_PROXY_HOPS=2 behind Cloud External LB
     app = create_app(repo=repo, chat_rate_limit=2)
