@@ -441,15 +441,19 @@ class SQLiteCommerceRepository:
             ranked_pairs = rrf_fuse(
                 lexical_ranking=[sku for sku, _ in lex_pairs],
                 vector_ranking=vector_ranking[: max(limit * 4, 20)],
-                exact_sku_ids=exact_skus,
+                exact_sku_ids=[sku for sku in exact_skus if sku in candidates],
             )
 
         out: list[dict[str, Any]] = []
-        for sku, score in ranked_pairs[:limit]:
+        for sku, score in ranked_pairs:
+            if sku not in candidates:
+                continue
             item = dict(candidates[sku])
             item["relevance_score"] = round(float(score), 6)
             item["search_mode"] = search_mode
             out.append(item)
+            if len(out) >= limit:
+                break
         return out
 
     def list_products_by_price_band(
@@ -1203,23 +1207,20 @@ class FirestoreCommerceRepository:
             raise ValueError(f"Unsupported search_mode: {search_mode}")
 
         target_ch = channel_id or "own_app"
-        col = self.db.collection("products")
         apply_prefilter = search_mode != "vector_only"
         is_browse = not query.strip() or query.strip() == "구오글"
 
         if is_browse and query_vector is None:
-            q: Any = col
-            if category_l1:
-                q = q.where(filter=FieldFilter("category_l1", "==", category_l1.lower()))
-            if max_price_krw is not None:
-                q = q.where(filter=FieldFilter("list_price_krw", "<=", int(max_price_krw)))
-            snaps = q.limit(max(limit * 2, 24)).get()
             browse_docs = [
-                snap.to_dict() or {}
-                for snap in snaps
-                if (snap.to_dict() or {})
-                and (not gift_wrapping_only or (snap.to_dict() or {}).get("gift_wrapping_available"))
+                doc
+                for doc in self._get_cached_catalog_docs()
+                if (not category_l1 or str(doc.get("category_l1", "")).lower() == category_l1.lower())
+                and (max_price_krw is None or int(doc.get("list_price_krw", 0)) <= int(max_price_krw))
+                and (not gift_wrapping_only or bool(doc.get("gift_wrapping_available")))
             ]
+            browse_docs.sort(
+                key=lambda x: (-int(x.get("monthly_sales_count", 0)), int(x.get("list_price_krw", 0)))
+            )
             variants_by_sku = self._batch_variants_for_skus([str(d["sku_id"]) for d in browse_docs])
             results: list[dict[str, Any]] = []
             for doc in browse_docs:
@@ -1235,6 +1236,7 @@ class FirestoreCommerceRepository:
                     break
             return results
 
+        col = self.db.collection("products")
         docs_by_sku: dict[str, dict[str, Any]] = {}
         vector_ranking: list[str] = []
 
@@ -1291,7 +1293,7 @@ class FirestoreCommerceRepository:
             ranked_pairs = rrf_fuse(
                 lexical_ranking=[sku for sku, _ in lex_pairs],
                 vector_ranking=vector_ranking,
-                exact_sku_ids=exact_skus,
+                exact_sku_ids=[sku for sku in exact_skus if sku in docs_by_sku],
             )
 
         out: list[dict[str, Any]] = []

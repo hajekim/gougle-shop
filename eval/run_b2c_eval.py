@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from shop_agent.adk_agent import run_shopping_turn
+from shop_agent.graph_agent import run_shopping_turn
 from shop_agent.tools import CustomerPolicyStore, ShopToolContext
 from shop_core.auth import SessionIdentity
 from shop_core.repository import SQLiteCommerceRepository

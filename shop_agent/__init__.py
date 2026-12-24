@@ -1,1 +1,1 @@
-"""Google ADK shopping concierge agent and Zero-Trust commerce tools."""
+"""LangChain + LangGraph shopping concierge runtime, Firestore checkpointer, and Zero-Trust tools."""

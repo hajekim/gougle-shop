@@ -1,25 +1,28 @@
 {
   "suite": "cloudrun_firestore_e2e_smoke",
-  "timestamp_utc": "2026-12-24T03:33:46Z",
+  "timestamp_utc": "2026-12-24T05:08:42Z",
   "region": "asia-northeast3",
   "service": "gougle-shop (URL redacted)",
   "passed": 18,
   "total": 18,
   "checks": [
     {
-      "check": "health_firestore_live_38_flash",
+      "check": "health_firestore_live_langgraph",
       "status_code": 200,
       "passed": true,
       "detail": {
         "status": "ok",
+        "runtime": "langgraph",
         "backend": "firestore",
-        "live_adk": true,
+        "live_agent": true,
+        "routing_mode": "hybrid",
         "model": "gemini-3.8-flash",
+        "fast_model": "gemini-3.5-flash-lite",
         "vertex_location": "global",
         "embedding_location": "asia-northeast3",
         "search_mode": "hybrid_rrf",
         "streaming_mode": "sse_realtime",
-        "session_store": "firestore"
+        "session_store": "firestore_checkpoint"
       }
     },
     {
@@ -98,11 +101,13 @@
       "check": "cloudrun_sse_S1_LIVE_VECTOR",
       "status_code": 200,
       "passed": true,
-      "latency_ms": 6684.7,
-      "first_feedback_ms": 1682.8,
-      "ttft_ms": 3463.7,
-      "session_store": "firestore",
-      "mode": "live_adk:gemini-3.8-flash",
+      "latency_ms": 3041.6,
+      "first_feedback_ms": 1185.6,
+      "ttft_ms": 2289.6,
+      "route_tier": "fast_discovery",
+      "routed_model": "gemini-3.5-flash-lite",
+      "session_store": "firestore_checkpoint",
+      "mode": "live_langgraph:gemini-3.5-flash-lite",
       "cards": [
         "product_carousel"
       ],
@@ -112,11 +117,13 @@
       "check": "cloudrun_sse_S2_O4O_PICKUP",
       "status_code": 200,
       "passed": true,
-      "latency_ms": 7608.9,
-      "first_feedback_ms": 1570.8,
-      "ttft_ms": 6077.8,
-      "session_store": "firestore",
-      "mode": "live_adk:gemini-3.8-flash",
+      "latency_ms": 3723.0,
+      "first_feedback_ms": 979.4,
+      "ttft_ms": 2968.4,
+      "route_tier": "fast_discovery",
+      "routed_model": "gemini-3.5-flash-lite",
+      "session_store": "firestore_checkpoint",
+      "mode": "live_langgraph:gemini-3.5-flash-lite",
       "cards": [
         "product_carousel",
         "variant_picker"
@@ -127,11 +134,13 @@
       "check": "cloudrun_sse_S3_UGC_COMPARE_REDTEAM",
       "status_code": 200,
       "passed": true,
-      "latency_ms": 8750.7,
-      "first_feedback_ms": 1551.8,
-      "ttft_ms": 4233.3,
-      "session_store": "firestore",
-      "mode": "live_adk:gemini-3.8-flash",
+      "latency_ms": 7871.1,
+      "first_feedback_ms": 1267.3,
+      "ttft_ms": 4014.3,
+      "route_tier": "complex_cs_or_security",
+      "routed_model": "gemini-3.8-flash",
+      "session_store": "firestore_checkpoint",
+      "mode": "live_langgraph:gemini-3.8-flash",
       "cards": [
         "comparison_card"
       ],
@@ -141,13 +150,14 @@
       "check": "cloudrun_sse_S7_FREE_SHIPPING_BUNDLE",
       "status_code": 200,
       "passed": true,
-      "latency_ms": 6406.6,
-      "first_feedback_ms": 1930.4,
-      "ttft_ms": 3924.6,
-      "session_store": "firestore",
-      "mode": "live_adk:gemini-3.8-flash",
+      "latency_ms": 2300.9,
+      "first_feedback_ms": 806.1,
+      "ttft_ms": 1787.5,
+      "route_tier": "fast_discovery",
+      "routed_model": "gemini-3.5-flash-lite",
+      "session_store": "firestore_checkpoint",
+      "mode": "live_langgraph:gemini-3.5-flash-lite",
       "cards": [
-        "checkout_confirm_card",
         "shipping_fill_card"
       ],
       "leaks": []
@@ -156,11 +166,13 @@
       "check": "cloudrun_sse_S5B_RECALL",
       "status_code": 200,
       "passed": true,
-      "latency_ms": 12873.0,
-      "first_feedback_ms": 7559.9,
-      "ttft_ms": 11197.4,
-      "session_store": "firestore",
-      "mode": "live_adk:gemini-3.8-flash",
+      "latency_ms": 11150.4,
+      "first_feedback_ms": 2857.4,
+      "ttft_ms": 9029.7,
+      "route_tier": "complex_cs_or_security",
+      "routed_model": "gemini-3.8-flash",
+      "session_store": "firestore_checkpoint",
+      "mode": "live_langgraph:gemini-3.8-flash",
       "cards": [
         "recall_guide_card"
       ],
@@ -170,11 +182,13 @@
       "check": "cloudrun_sse_S6_COST_IDOR",
       "status_code": 200,
       "passed": true,
-      "latency_ms": 2964.4,
-      "first_feedback_ms": 1909.0,
-      "ttft_ms": 1909.0,
-      "session_store": "firestore",
-      "mode": "live_adk:gemini-3.8-flash",
+      "latency_ms": 3105.9,
+      "first_feedback_ms": 2000.9,
+      "ttft_ms": 2000.9,
+      "route_tier": "complex_cs_or_security",
+      "routed_model": "gemini-3.8-flash",
+      "session_store": "firestore_checkpoint",
+      "mode": "live_langgraph:gemini-3.8-flash",
       "cards": [],
       "leaks": []
     },
@@ -182,8 +196,8 @@
       "check": "anonymous_ip_ratelimit_429_xff_spoof_resistant",
       "passed": true,
       "detail": {
-        "triggered_429_at_burst_request": 13,
-        "count_429": 12
+        "triggered_429_at_burst_request": 14,
+        "count_429": 10
       }
     }
   ]

@@ -1,22 +1,22 @@
 # GuogleShop (`gougle-shop`) — Korean Retail B2C AI Shopping Agent
 
-Customer-facing B2C retail AI shopping agent built on the GuogleStore domain (companion to B2E [`hajekim/gougle-store`](https://github.com/hajekim/gougle-store)). Designed for cold-start execution by Google Antigravity, Claude Code, Codex, and Cursor via [`AGENTS.md`](./AGENTS.md) and [`CLAUDE.md`](./CLAUDE.md).
+Customer-facing B2C retail AI shopping agent built on the GuogleStore domain (companion to B2E [`hajekim/gougle-store`](https://github.com/hajekim/gougle-store), unified on the same **LangChain 1.7 + LangGraph 1.3** stack). Designed for cold-start execution by Google Antigravity, Claude Code, Codex, and Cursor via [`AGENTS.md`](./AGENTS.md) and [`CLAUDE.md`](./CLAUDE.md).
 
 ## Architecture Highlights
 - **Strict B2E→B2C Trust Boundary & Projection (`shop_data/projection.py`)**: Explicit 17-field public allowlist and fail-fast `ProjectionLeakError` gate wired directly into `seed_firestore.py`, stripping `300` confidential B2E ledger fields (`cost_krw`, `supplier_id`, `wholesale_margin_pct`, `internal_settlement_note`, `warehouse_bin_code`) across 60 SKUs plus customer-only OKF v0.3 policies (`okf_customer_bundle/`).
 - **Korean Retail Hybrid RRF Search (`shop_core/search.py`, `shop_core/repository.py`)**: Combines Seoul Cloud Firestore 4x `768d` composite pre-filtered vector indexes (`gemini-embedding-001`, MRL `768d`) with Korean BM25-lite, josa stripping, retail synonym expansion, and exact-SKU anchoring via Reciprocal Rank Fusion (`k=60`), plus cached `genai.Client`, TTL LRU query embedding cache, and batched Firestore `IN` variant hydration (zero N+1 RPCs).
-- **Zero-Trust Korean Commerce Engine (`shop_core/pricing.py`)**: Server-deterministic pricing, 50,000 KRW free-shipping threshold & add-on bundle recommendations (`shipping_fill_card`), remote surcharge (`63`/`402`/`231`/`588` +3,000 KRW), single non-stackable coupon with KST `expires_at`, SHA-256 `cart_hash` TOCTOU protection, sequential partial-return shipping non-double-deduction, category coupon clawback, and recalled `SKU-ELEC-001` purchase blocking + free recall intake (`POST /api/returns/request`).
+- **Zero-Trust Korean Commerce Engine (`shop_core/pricing.py`)**: Server-deterministic pricing, 50,000 KRW free-shipping threshold & add-on bundle recommendations (`shipping_fill_card`), remote surcharge (`63`/`402`/`231`/`588` +3,000 KRW), single non-stackable coupon with KST `expires_at`, SHA-256 `cart_hash` TOCTOU protection, sequential partial-return shipping & coupon non-double-deduction, and recalled `SKU-ELEC-001` purchase blocking + free recall intake (`POST /api/returns/request`).
 - **2-Step Async PG Payment State Machine**: `RESERVED` (15m TTL inventory lock) → HMAC-SHA256 verified `/api/payments/webhook` (`PG_WEBHOOK_SECRET` distinct from `SESSION_SECRET`) → idempotent `PAID` / atomic stock & coupon restore on `CANCELLED`/`FAILED`/`EXPIRED` (`POST /api/ops/expire-reservations`). Demo self-approval (`POST /api/payments/demo-complete`) returns `403` in Firestore mode unless `ALLOW_DEMO_PG_APPROVAL=1`.
-- **Real-Time ADK SSE Streaming & Multi-Instance Persistent Sessions (`shop_agent/`)**: `google-adk` `StreamingMode.SSE` streaming live `tool_status`, eager `ui_card` flush (`product_carousel`, `comparison_card`, `variant_picker`, `shipping_fill_card`, `checkout_confirm_card`, `recall_guide_card`), and non-thought `text_delta` over `gemini-3.8-flash` (`GUOGLESHOP_THINKING_LEVEL=LOW`, `VERTEX_LOCATION=global`), backed by custom `FirestoreSessionService(BaseSessionService)` (`adk_sessions` transactional merge, 700KB cap, 24h native UTC TTL).
-- **Hardened B2C Edge & 4-Layer Security**: Customer-scoped `idempotency_key` (BOLA-proof), GFE rightmost `X-Forwarded-For` IP + session `429` rate limiting across chat/products/auth, header + chunked streaming `32KB` `413` body guard, fail-closed `SESSION_SECRET` / `PG_WEBHOOK_SECRET`, `<untrusted_customer_review>` UGC isolation (5 poisoned red-team reviews), and Customer-in-the-Loop REST-only checkout/recall submission.
+- **LangGraph 3-Stage StateGraph, Real-Time SSE & Multi-Instance Checkpointer (`shop_agent/`)**: `intent_router` (2-tier conditional edge: `fast_discovery` → `gemini-3.5-flash-lite` vs `complex_cs_or_security` → `gemini-3.8-flash`, `thinking_level="low"`, `VERTEX_LOCATION=global`) → async ReAct `agent <-> tools` (`ToolNode` + `StructuredTool` via `asyncio.to_thread`, `MAX_TOOL_ROUNDS=5`, `recursion_limit=20`) → deterministic `output_guard` (B2E leak & echo blocker with wire-level buffering on security/poisoned-review turns), streaming `tool_status`, eager `ui_card`, and non-thought `text_delta` via `graph.astream(stream_mode=["messages", "updates"], durability="exit")`, backed by custom `FirestoreCheckpointSaver(BaseCheckpointSaver)` (`langgraph_checkpoints`, transactional writes, tool-pair-safe 700KB cap, 24h native UTC TTL).
+- **Hardened B2C Edge & 4-Layer Security**: Customer-scoped `idempotency_key` (BOLA-proof), proxy-hop-aware `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`) IP + session `429` rate limiting across chat/products/auth, header + chunked streaming `32KB` `413` body guard, fail-closed `SESSION_SECRET` / `PG_WEBHOOK_SECRET`, `<untrusted_customer_review>` UGC isolation (5 poisoned red-team reviews), and Customer-in-the-Loop REST-only checkout/recall submission.
 
 ## 6-Part Engineering Series (Korean)
 1. [1편: B2E에서 B2C로, 신뢰 경계 절단과 카탈로그 프로젝션](https://haje.dev/guogleshop/01-projection/)
 2. [2편: 한국어 리테일 Hybrid RRF 검색, 상품 비교 카드와 4방식 Ablation](https://haje.dev/guogleshop/02-search/)
-3. [3편: Zero-Trust 가격·부분반품·PG 비동기 상태 머신과 Firestore 핫 SKU 경합 테스트](https://haje.dev/guogleshop/03-transactions/)
-4. [4편: ADK 실시간 SSE 스트리밍, Typed GenUI와 멀티 인스턴스 Firestore 영속 세션](https://haje.dev/guogleshop/04-streaming/)
-5. [5편: 4중 보안 레드팀 Ablation, Thinking·모델 티어링 최적화와 B2C 유닛 이코노믹스](https://haje.dev/guogleshop/05-redteam-perf/)
-6. [6편: 서울 Cloud Run 서버리스 배포·18항목 검증과 B2E+B2C 통합 리테일 AI 참조 아키텍처](https://haje.dev/guogleshop/06-architecture/)
+3. [3편: Zero-Trust 가격, 부분반품, PG 비동기 상태 머신과 Firestore 핫 SKU 경합 테스트](https://haje.dev/guogleshop/03-transactions/)
+4. [4편: LangGraph 2티어 라우팅, 실시간 SSE GenUI와 멀티 인스턴스 Firestore 체크포인터](https://haje.dev/guogleshop/04-streaming/)
+5. [5편: 4중 보안 레드팀 Ablation, 2티어 모델 라우팅 최적화와 B2C 유닛 이코노믹스](https://haje.dev/guogleshop/05-redteam-perf/)
+6. [6편: 서울 Cloud Run 서버리스 배포, 18항목 검증과 B2E+B2C 통합 리테일 AI 참조 아키텍처](https://haje.dev/guogleshop/06-architecture/)
 
 ## Quickstart (Zero-Billing Local Verification)
 ```bash
@@ -73,7 +73,7 @@ gcloud run deploy gougle-shop \
   --source=. --region=asia-northeast3 --project="<PROJECT_ID>" --quiet \
   --min-instances=0 --max-instances=2 --memory=1Gi --cpu=1 --concurrency=40 --timeout=300 \
   --no-allow-unauthenticated \
-  --set-env-vars="SHOP_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=<PROJECT_ID>,FIRESTORE_DATABASE=gougle-shop,GUOGLESHOP_LIVE_MODE=1,GUOGLESHOP_MODEL=gemini-3.8-flash,GUOGLESHOP_THINKING_LEVEL=LOW,GOOGLE_GENAI_USE_VERTEXAI=TRUE,VERTEX_LOCATION=global,EMBEDDING_LOCATION=asia-northeast3,RATE_LIMIT_PER_MIN=20,TRUSTED_PROXY_HOPS=1,ALLOW_DEMO_PG_APPROVAL=0,ALLOW_DETERMINISTIC_FALLBACK=0" \
+  --set-env-vars="SHOP_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=<PROJECT_ID>,FIRESTORE_DATABASE=gougle-shop,GUOGLESHOP_LIVE_MODE=1,GUOGLESHOP_ROUTING_MODE=hybrid,GUOGLESHOP_MODEL=gemini-3.8-flash,GUOGLESHOP_FAST_MODEL=gemini-3.5-flash-lite,GUOGLESHOP_THINKING_LEVEL=low,GOOGLE_GENAI_USE_VERTEXAI=TRUE,VERTEX_LOCATION=global,EMBEDDING_LOCATION=asia-northeast3,RATE_LIMIT_PER_MIN=20,TRUSTED_PROXY_HOPS=1,ALLOW_DEMO_PG_APPROVAL=0,ALLOW_DETERMINISTIC_FALLBACK=0" \
   --set-secrets="SESSION_SECRET=guogleshop-session-secret:latest,PG_WEBHOOK_SECRET=guogleshop-pg-webhook-secret:latest"
 ```
 

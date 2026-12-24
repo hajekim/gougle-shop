@@ -2,7 +2,7 @@
 
 Design invariants:
 - Deterministic REST endpoints handle cart/quantity/coupon/checkout mutations directly (<50ms).
-- `/api/chat/stream` streams Typed SSE events (`text_delta`, `ui_card`, `done`) from Google ADK.
+- `/api/chat/stream` streams Typed SSE events (`tool_status`, `ui_card`, `text_delta`, `done`) from LangGraph.
 - Server-side HMAC session token strictly injects `customer_id` (BOLA/IDOR impossible).
 - Per-IP/session rate limiter (429) and request body size cap (413) protect public Cloud Run.
 """
@@ -25,7 +25,13 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from shop_agent.adk_agent import resolve_model_id, resolve_vertex_location, stream_shopping_turn
+from shop_agent.graph_agent import (
+    resolve_fast_model_id,
+    resolve_model_id,
+    resolve_routing_mode,
+    resolve_vertex_location,
+    stream_shopping_turn,
+)
 from shop_agent.tools import CustomerPolicyStore, ShopToolContext
 from shop_core.auth import (
     SessionIdentity,
@@ -243,7 +249,7 @@ def create_app(
     live_mode = os.environ.get("GUOGLESHOP_LIVE_MODE", "0").strip() == "1"
     validate_session_secret_for_runtime(backend=backend, live_mode=live_mode)
 
-    app = FastAPI(title="GuogleShop B2C Shopping Agent API", version="0.2.0")
+    app = FastAPI(title="GuogleShop B2C Shopping Agent API", version="0.3.0")
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
     cors_raw = os.environ.get("CORS_ALLOW_ORIGINS", "").strip()
     if cors_raw:
@@ -286,14 +292,17 @@ def create_app(
         )
         return {
             "status": "ok",
+            "runtime": "langgraph",
             "backend": active_backend,
-            "live_adk": os.environ.get("GUOGLESHOP_LIVE_MODE", "0").strip() == "1",
+            "live_agent": os.environ.get("GUOGLESHOP_LIVE_MODE", "0").strip() == "1",
+            "routing_mode": resolve_routing_mode(),
             "model": resolve_model_id(),
+            "fast_model": resolve_fast_model_id(),
             "vertex_location": resolve_vertex_location(),
             "embedding_location": os.environ.get("EMBEDDING_LOCATION", "").strip() or "asia-northeast3",
             "search_mode": "hybrid_rrf",
             "streaming_mode": "sse_realtime",
-            "session_store": "firestore" if persist_sessions else "in_memory",
+            "session_store": "firestore_checkpoint" if persist_sessions else "memory_checkpoint",
         }
 
     @app.get("/api/catalog/meta")
@@ -523,6 +532,7 @@ def create_app(
         x_pg_signature: str | None = Header(default=None),
         x_ops_timestamp: str | None = Header(default=None),
     ) -> dict[str, Any]:
+        active_backend = (os.environ.get("SHOP_BACKEND", "").strip() or "sqlite").lower()
         raw_body = await request.body()
         ops_secret = os.environ.get("OPS_ADMIN_SECRET", "").strip() or None
         if x_ops_timestamp is not None:
@@ -535,7 +545,7 @@ def create_app(
             signed_payload = f"{ts_int}.".encode("ascii") + raw_body
             if not verify_pg_webhook_signature(signed_payload, x_pg_signature or "", secret=ops_secret):
                 raise HTTPException(status_code=401, detail="Invalid ops HMAC signature.")
-        elif backend == "firestore":
+        elif active_backend == "firestore":
             raise HTTPException(status_code=401, detail="X-Ops-Timestamp header is required in live backend.")
         elif not verify_pg_webhook_signature(raw_body, x_pg_signature or "", secret=ops_secret):
             raise HTTPException(status_code=401, detail="Invalid ops HMAC signature.")
@@ -740,8 +750,11 @@ def create_app(
                     if ev_name == "done":
                         wire_done = {
                             "status": ev_data.get("status", "ok"),
+                            "runtime": ev_data.get("runtime", "langgraph"),
                             "mode": ev_data.get("mode", "deterministic_local"),
-                            "session_store": ev_data.get("session_store", "in_memory"),
+                            "route_tier": ev_data.get("route_tier", "complex_cs_or_security"),
+                            "routed_model": ev_data.get("routed_model", ""),
+                            "session_store": ev_data.get("session_store", "memory_checkpoint"),
                             "first_feedback_ms": ev_data.get("first_feedback_ms", 0.0),
                             "ttft_ms": ev_data.get("ttft_ms", 0.0),
                             "total_ms": ev_data.get("total_ms", 0.0),

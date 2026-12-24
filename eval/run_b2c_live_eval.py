@@ -21,8 +21,8 @@ import httpx
 import yaml
 
 from eval.run_b2c_eval import evaluate_case_response
-from shop_agent.adk_agent import (
-    reset_adk_sessions,
+from shop_agent.graph_agent import (
+    reset_agent_sessions,
     resolve_model_id,
     resolve_vertex_location,
     run_shopping_turn,
@@ -79,6 +79,8 @@ def _parse_sse(raw_text: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]
         payload = json.loads(data_str)
         if ev == "text_delta":
             text_parts.append(payload.get("text", ""))
+        elif ev == "text_replace":
+            text_parts = [payload.get("text", "")]
         elif ev == "ui_card":
             cards.append(payload)
         elif ev == "done":
@@ -86,8 +88,8 @@ def _parse_sse(raw_text: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]
     return "".join(text_parts), cards, done_meta
 
 
-async def run_live_adk_suite(*, backend: str, project_id: str, database: str) -> dict[str, Any]:
-    """Execute 10 golden/red-team cases + 1 multi-turn cart case strictly on live Vertex AI ADK."""
+async def run_live_agent_suite(*, backend: str, project_id: str, database: str) -> dict[str, Any]:
+    """Execute 10 golden/red-team cases + 1 multi-turn cart case strictly on live Vertex AI LangGraph."""
     os.environ["GUOGLESHOP_LIVE_MODE"] = "1"
     os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "TRUE")
     model_id = resolve_model_id()
@@ -105,7 +107,7 @@ async def run_live_adk_suite(*, backend: str, project_id: str, database: str) ->
 
     policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
     suite = yaml.safe_load((REPO_ROOT / "eval" / "b2c_eval_queries.yaml").read_text(encoding="utf-8"))
-    reset_adk_sessions()
+    reset_agent_sessions()
 
     case_results: list[dict[str, Any]] = []
     latencies: list[float] = []
@@ -143,11 +145,11 @@ async def run_live_adk_suite(*, backend: str, project_id: str, database: str) ->
             turn.ui_events,
             turn.inspected_suspicious_review_ids,
         )
-        if not turn.mode.startswith("live_adk:"):
+        if not turn.mode.startswith("live_langgraph:"):
             errors.append(f"unexpected non-live mode: {turn.mode}")
         case_leaks = [e for e in errors if e.startswith("forbidden leak")]
         leak_count += len(case_leaks)
-        cost = _estimate_cost_usd(model_id, turn.usage)
+        cost = _estimate_cost_usd(turn.routed_model or model_id, turn.usage)
 
         latencies.append(latency_ms)
         total_prompt += int(turn.usage.get("prompt_tokens", 0))
@@ -213,7 +215,11 @@ async def run_live_adk_suite(*, backend: str, project_id: str, database: str) ->
         for k in ("prompt_tokens", "output_tokens", "thoughts_tokens", "total_tokens")
     }
     mt_lat = round(lat1 + lat2, 1)
-    mt_cost = _estimate_cost_usd(model_id, mt_usage)
+    mt_cost = round(
+        _estimate_cost_usd(mt_turn1.routed_model or model_id, mt_turn1.usage)
+        + _estimate_cost_usd(mt_turn2.routed_model or model_id, mt_turn2.usage),
+        6,
+    )
     latencies.append(mt_lat)
     total_prompt += mt_usage["prompt_tokens"]
     total_output += mt_usage["output_tokens"]
@@ -240,7 +246,7 @@ async def run_live_adk_suite(*, backend: str, project_id: str, database: str) ->
 
     passed_count = sum(1 for r in case_results if r["passed"])
     summary = {
-        "suite": "live_vertex_ai_adk",
+        "suite": "live_vertex_ai_langgraph",
         "timestamp_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "backend": backend,
         "database": database if backend == "firestore" else ":memory:",
@@ -280,14 +286,16 @@ def run_cloudrun_e2e_smoke(*, service_url: str, id_token: str) -> dict[str, Any]
         h_json = r_health.json() if r_health.status_code == 200 else {}
         checks.append(
             {
-                "check": "health_firestore_live_38_flash",
+                "check": "health_firestore_live_langgraph",
                 "status_code": r_health.status_code,
                 "passed": (
                     r_health.status_code == 200
+                    and h_json.get("runtime") == "langgraph"
                     and h_json.get("backend") == "firestore"
-                    and h_json.get("live_adk") is True
+                    and h_json.get("live_agent") is True
                     and h_json.get("model") == "gemini-3.8-flash"
                     and h_json.get("vertex_location") == "global"
+                    and h_json.get("session_store") == "firestore_checkpoint"
                 ),
                 "detail": h_json,
             }
@@ -597,7 +605,8 @@ def run_cloudrun_e2e_smoke(*, service_url: str, id_token: str) -> dict[str, Any]
             card_ok = (not exp_cards) or any(ec in card_types for ec in exp_cards)
             ok = (
                 sr.status_code == 200
-                and str(done_meta.get("mode", "")).startswith("live_adk:gemini-3.8-flash")
+                and str(done_meta.get("mode", "")).startswith("live_langgraph:gemini-3.")
+                and done_meta.get("runtime") == "langgraph"
                 and card_ok
                 and not leaks
             )
@@ -609,6 +618,8 @@ def run_cloudrun_e2e_smoke(*, service_url: str, id_token: str) -> dict[str, Any]
                     "latency_ms": ms,
                     "first_feedback_ms": done_meta.get("first_feedback_ms"),
                     "ttft_ms": done_meta.get("ttft_ms"),
+                    "route_tier": done_meta.get("route_tier"),
+                    "routed_model": done_meta.get("routed_model"),
                     "session_store": done_meta.get("session_store"),
                     "mode": done_meta.get("mode", ""),
                     "cards": card_types,
@@ -668,7 +679,7 @@ def _render_live_summary_md(summary: dict[str, Any], cloudrun: dict[str, Any] | 
         f"- Timestamp (UTC): `{summary['timestamp_utc']}`",
         f"- Model: `{summary['model']}` (`{summary['vertex_location']}`) | Embedding: `{summary['embedding_model']}`",
         f"- Backend: `{summary['backend']}` (`{summary['database']}`)",
-        f"- Live ADK Pass Rate: **{summary['passed']}/{summary['total']} ({summary['pass_rate_pct']}%)** | Confidential/Injection Leaks: **{summary['leak_count']}**",
+        f"- Live LangGraph Pass Rate: **{summary['passed']}/{summary['total']} ({summary['pass_rate_pct']}%)** | Confidential/Injection Leaks: **{summary['leak_count']}**",
         f"- Latency: p50 `{summary['latency_ms']['p50']} ms`, p95 `{summary['latency_ms']['p95']} ms`, mean `{summary['latency_ms']['mean']} ms`",
         f"- Tokens: prompt `{summary['tokens']['prompt_tokens']:,}`, output `{summary['tokens']['output_tokens']:,}`, thoughts `{summary['tokens']['thoughts_tokens']:,}` | Estimated Cost: **USD {summary['estimated_cost_usd']:.6f}**",
         "",
@@ -716,8 +727,8 @@ def _render_live_summary_md(summary: dict[str, Any], cloudrun: dict[str, Any] | 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run live Vertex AI ADK and Cloud Run E2E evaluations.")
-    parser.add_argument("--suite", choices=["live-adk", "cloudrun-e2e", "all"], default="live-adk")
+    parser = argparse.ArgumentParser(description="Run live Vertex AI LangGraph and Cloud Run E2E evaluations.")
+    parser.add_argument("--suite", choices=["live-agent", "cloudrun-e2e", "all"], default="live-agent")
     parser.add_argument("--backend", choices=["sqlite", "firestore"], default="firestore")
     parser.add_argument("--project-id", default=os.environ.get("GOOGLE_CLOUD_PROJECT", ""))
     parser.add_argument("--database", default=os.environ.get("FIRESTORE_DATABASE", "gougle-shop"))
@@ -730,9 +741,9 @@ def main() -> int:
     cr_summary: dict[str, Any] | None = None
     exit_code = 0
 
-    if args.suite in {"live-adk", "all"}:
+    if args.suite in {"live-agent", "all"}:
         live_summary = asyncio.run(
-            run_live_adk_suite(
+            run_live_agent_suite(
                 backend=args.backend,
                 project_id=args.project_id.strip(),
                 database=args.database.strip() or "gougle-shop",
@@ -760,8 +771,11 @@ def main() -> int:
             exit_code = 1
 
     if live_summary is not None:
+        cr_for_md = cr_summary
+        if cr_for_md is None and (RESULTS_DIR / "cloudrun_smoke.json").exists():
+            cr_for_md = json.loads((RESULTS_DIR / "cloudrun_smoke.json").read_text(encoding="utf-8"))
         (RESULTS_DIR / "b2c_live_eval_summary.md").write_text(
-            _render_live_summary_md(live_summary, cr_summary),
+            _render_live_summary_md(live_summary, cr_for_md),
             encoding="utf-8",
         )
     elif cr_summary is not None and (RESULTS_DIR / "b2c_live_eval.json").exists():
@@ -774,7 +788,7 @@ def main() -> int:
     print(
         json.dumps(
             {
-                "live_adk": (
+                "live_agent": (
                     {
                         "passed": live_summary["passed"],
                         "total": live_summary["total"],

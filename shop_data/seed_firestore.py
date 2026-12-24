@@ -34,7 +34,7 @@ def seed_firestore(
     database: str = "(default)",
     live_embeddings: bool = False,
     location: str = "asia-northeast3",
-) -> dict[str, int]:
+) -> dict[str, Any]:
     from google.cloud import firestore
     from google.cloud.firestore_v1.vector import Vector
 

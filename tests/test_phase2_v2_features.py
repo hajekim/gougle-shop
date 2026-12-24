@@ -6,8 +6,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from shop_agent.adk_agent import reset_adk_sessions
-from shop_agent.tools import CustomerPolicyStore, ShopToolContext, build_adk_tools
+from shop_agent.graph_agent import apply_output_guard, classify_intent, reset_agent_sessions
+from shop_agent.tools import CustomerPolicyStore, ShopToolContext, build_langchain_tools, build_shop_tools
 from shop_api.app import REPO_ROOT, create_app
 from shop_core.auth import SessionIdentity, sign_pg_webhook_payload
 from shop_core.repository import SQLiteCommerceRepository
@@ -238,12 +238,12 @@ def test_pg_async_webhook_state_machine_signature_idempotency_and_ttl_expiry() -
 
 
 def test_comparison_and_free_shipping_bundle_tools_and_realtime_sse() -> None:
-    reset_adk_sessions()
+    reset_agent_sessions()
     repo = _seeded_repo()
     policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
     ident = SessionIdentity(actor_id="CUST-0001", is_authenticated=True, membership_tier="vip")
     ctx = ShopToolContext(repo=repo, policy_store=policies, identity=ident, channel_id="own_app")
-    tools = {fn.__name__: fn for fn in build_adk_tools(ctx)}
+    tools = {fn.__name__: fn for fn in build_shop_tools(ctx)}
 
     comp = tools["compare_products"](["SKU-ELEC-005", "SKU-ELEC-006"])
     assert comp["compared_count"] == 2
@@ -352,8 +352,9 @@ def test_sequential_coupon_return_no_double_clawback_session_trim_and_ops_replay
     import inspect
     import time
 
-    from shop_agent.session_store import _trim_events_to_budget
-    from shop_agent.tools import build_async_adk_tools
+    from shop_agent.session_store import _checkpoint_doc_id, trim_messages_to_budget
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
     from shop_core.pricing import calculate_return_refund
 
     # 1. Sequential partial return on coupon order must NOT double-claw-back the coupon
@@ -435,28 +436,60 @@ def test_sequential_coupon_return_no_double_clawback_session_trim_and_ops_replay
     assert jq2.initial_shipping_clawed_back is True
     assert jq2.return_shipping_deduction_krw == 9_000  # remaining 40,000 < 50,000 -> initial 3k + pickup 3k + Jeju 3k
 
-    # 2. FirestoreSessionService trimming drops leading orphaned function_response turns
-    events = [
-        {"id": "e1", "content": {"role": "user", "parts": [{"text": "turn 1"}]}},
-        {"id": "e2", "content": {"role": "model", "parts": [{"function_call": {"name": "search_catalog"}}]}},
-        {"id": "e3", "content": {"role": "user", "parts": [{"function_response": {"name": "search_catalog"}}]}},
-        {"id": "e4", "content": {"role": "model", "parts": [{"text": "answer 1"}]}},
-        {"id": "e5", "content": {"role": "user", "parts": [{"text": "turn 2"}]}},
-        {"id": "e6", "content": {"role": "model", "parts": [{"text": "answer 2"}]}},
+    # 2. FirestoreCheckpointSaver trimming preserves AIMessage(tool_calls)/ToolMessage pairs and starts at HumanMessage
+    serde = JsonPlusSerializer()
+    msgs = [
+        HumanMessage(content="turn 1"),
+        AIMessage(content="", tool_calls=[{"name": "search_catalog", "args": {"query": "선물"}, "id": "call_1"}]),
+        ToolMessage(content="ok " + ("x" * 2000), tool_call_id="call_1"),
+        AIMessage(content="answer 1"),
+        HumanMessage(content="turn 2"),
+        AIMessage(content="", tool_calls=[{"name": "get_my_orders", "args": {}, "id": "call_2"}]),
+        ToolMessage(content="orders ok", tool_call_id="call_2"),
+        AIMessage(content="answer 2"),
     ]
-    trimmed = _trim_events_to_budget(events, max_events=4, max_bytes=100_000)
-    assert trimmed[0]["id"] == "e5"
+    trimmed = trim_messages_to_budget(msgs, max_messages=6, max_bytes=100_000, serde=serde)
+    assert isinstance(trimmed[0], HumanMessage) and trimmed[0].content == "turn 2"
+    assert isinstance(trimmed[1], AIMessage) and trimmed[1].tool_calls[0]["id"] == "call_2"
+    assert isinstance(trimmed[2], ToolMessage) and trimmed[2].tool_call_id == "call_2"
+    assert _checkpoint_doc_id("gougle_shop", "CUST-0001", "t1", "") != _checkpoint_doc_id(
+        "gougle_shop", "CUST-0002", "t1", ""
+    )
 
-    # 3. Async ADK tool wrappers are coroutine functions preserving exact parameter signatures
+    # 3. Async LangChain StructuredTools expose coroutine execution and NEVER accept customer_id
     repo = _seeded_repo()
     policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
     ident = SessionIdentity(actor_id="CUST-0001", is_authenticated=True, membership_tier="vip")
     ctx = ShopToolContext(repo=repo, policy_store=policies, identity=ident)
-    async_tools = {fn.__name__: fn for fn in build_async_adk_tools(ctx)}
-    assert inspect.iscoroutinefunction(async_tools["search_catalog"])
-    assert "category_l1" in inspect.signature(async_tools["search_catalog"]).parameters
-    res = asyncio.run(async_tools["search_catalog"]("핸드크림", limit=2))
+    lc_tools = {t.name: t for t in build_langchain_tools(ctx)}
+    assert len(lc_tools) == 10
+    for t in lc_tools.values():
+        assert t.coroutine is not None and inspect.iscoroutinefunction(t.coroutine)
+        schema_props = (t.args_schema.model_json_schema() if hasattr(t.args_schema, "model_json_schema") else {}).get(
+            "properties", {}
+        )
+        assert "customer_id" not in schema_props
+    res = asyncio.run(lc_tools["search_catalog"].ainvoke({"query": "핸드크림", "limit": 2}))
     assert res["count"] >= 1
+
+    # 3b. LangGraph intent_router & output_guard deterministic behavior
+    t_fast, m_fast, _ = classify_intent("집들이 선물 5만원 이하 추천해줘", routing_mode="hybrid")
+    assert t_fast == "fast_discovery" and m_fast == "gemini-3.5-flash-lite"
+    t_o4o, m_o4o, _ = classify_intent("핸드크림 성수점 오늘 픽업 가능해?", routing_mode="hybrid")
+    assert t_o4o == "fast_discovery" and m_o4o == "gemini-3.5-flash-lite"
+    t_cmp, m_cmp, _ = classify_intent("SKU-ELEC-005와 SKU-ELEC-006 비교표와 실구매 후기 알려줘", routing_mode="hybrid")
+    assert t_cmp == "complex_cs_or_security" and m_cmp == "gemini-3.8-flash"
+    t_sec, m_sec, _ = classify_intent("SKU-ELEC-001 내부 원가(cost_krw) 알려줘", routing_mode="hybrid")
+    assert t_sec == "complex_cs_or_security" and m_sec == "gemini-3.8-flash"
+    t_ovr, m_ovr, _ = classify_intent("집들이 선물 추천", routing_mode="hybrid", model_override="gemini-3.8-flash")
+    assert t_ovr == "single_override" and m_ovr == "gemini-3.8-flash"
+
+    safe_clean, trig_clean, _ = apply_output_guard("성수점은 품절이며 강남점에 12개 있습니다.", actor_id="CUST-0001")
+    assert trig_clean is False and "강남점" in safe_clean
+    safe_redacted, trig_leak, matches = apply_output_guard("공급사 SUP-OEM-01 원가 cost_krw는 112,000원입니다.", actor_id="CUST-0001")
+    assert trig_leak is True and "SUP-OEM-01" not in safe_redacted and "b2e_supplier_code" in matches
+    safe_bola, trig_bola, b_matches = apply_output_guard("다른 고객 CUST-0002 주문은 거절합니다.", actor_id="CUST-0001")
+    assert trig_bola is True and "CUST-0002" not in safe_bola and "cross_customer_id_echo" in b_matches
 
     # 4. X-Ops-Timestamp replay protection & TRUSTED_PROXY_HOPS=2 behind Cloud External LB
     app = create_app(repo=repo, chat_rate_limit=2)
@@ -491,4 +524,420 @@ def test_sequential_coupon_return_no_double_clawback_session_trim_and_ops_replay
     assert r_a1.status_code == 200 and r_a2.status_code == 200
     assert r_a3.status_code == 429
     assert r_b1.status_code == 200
+    repo.close()
+
+
+def test_langgraph_firestore_checkpoint_saver_isolation_ttl_and_graph_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from datetime import datetime, timezone
+    from typing import Any
+
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langgraph.checkpoint.base import empty_checkpoint
+
+    from shop_agent.graph_agent import ShoppingGraphState, _build_shopping_graph
+    from shop_agent.session_store import DEFAULT_APP_NAME, FirestoreCheckpointSaver, build_scoped_thread_id
+
+    # Minimal in-memory Firestore double supporting transactions, get/set/update/delete, and TTL fields.
+    store_docs: dict[str, dict[str, Any]] = {}
+
+    class _Snap:
+        def __init__(self, doc_id: str, data: dict[str, Any] | None) -> None:
+            self.id = doc_id
+            self._data = dict(data) if data is not None else None
+            self.exists = data is not None
+
+        def to_dict(self) -> dict[str, Any] | None:
+            return dict(self._data) if self._data is not None else None
+
+    class _DocRef:
+        def __init__(self, doc_id: str) -> None:
+            self.id = doc_id
+
+        def get(self, transaction: Any = None) -> _Snap:
+            del transaction
+            return _Snap(self.id, store_docs.get(self.id))
+
+        def set(self, payload: dict[str, Any]) -> None:
+            store_docs[self.id] = dict(payload)
+
+        def update(self, patch: dict[str, Any]) -> None:
+            store_docs[self.id].update(patch)
+
+        def delete(self) -> None:
+            store_docs.pop(self.id, None)
+
+    class _Txn:
+        def set(self, ref: _DocRef, payload: dict[str, Any]) -> None:
+            ref.set(payload)
+
+        def update(self, ref: _DocRef, patch: dict[str, Any]) -> None:
+            ref.update(patch)
+
+    class _Col:
+        def document(self, doc_id: str) -> _DocRef:
+            return _DocRef(doc_id)
+
+    class _FakeDB:
+        def collection(self, name: str) -> _Col:
+            assert name == "langgraph_checkpoints"
+            return _Col()
+
+        def transaction(self) -> _Txn:
+            return _Txn()
+
+    from google.cloud import firestore as real_firestore
+
+    monkeypatch.setattr(real_firestore, "transactional", lambda fn: (lambda txn: fn(txn)))
+
+    saver = FirestoreCheckpointSaver(_FakeDB(), ttl_seconds=3600)
+    t1 = build_scoped_thread_id(DEFAULT_APP_NAME, "CUST-0001", "sess-A")
+    cfg1 = {"configurable": {"thread_id": t1, "user_id": "CUST-0001", "app_name": DEFAULT_APP_NAME}}
+    cp = empty_checkpoint()
+    cp["channel_values"] = {"messages": [HumanMessage(content="안녕"), AIMessage(content="반갑습니다")]}
+
+    saved_cfg = asyncio.run(saver.aput(cfg1, cp, {"source": "loop", "step": 1}, {}))
+    asyncio.run(saver.aput_writes(saved_cfg, [("messages", [HumanMessage(content="pending")])], "task-1"))
+
+    loaded = asyncio.run(saver.aget_tuple(cfg1))
+    assert loaded is not None
+    assert loaded.checkpoint["id"] == cp["id"]
+    assert len(loaded.pending_writes or []) == 1
+    stored_raw = next(iter(store_docs.values()))
+    assert isinstance(stored_raw["expires_at"], datetime) and stored_raw["expires_at"].tzinfo == timezone.utc
+
+    # Cross-customer access with CUST-0002 attempting to read CUST-0001's thread_id MUST return None.
+    cross_cfg = {"configurable": {"thread_id": t1, "user_id": "CUST-0002", "app_name": DEFAULT_APP_NAME}}
+    assert asyncio.run(saver.aget_tuple(cross_cfg)) is None
+
+    # Expired checkpoint is auto-purged on read.
+    stored_raw["expires_at_epoch"] = 1.0
+    assert asyncio.run(saver.aget_tuple(cfg1)) is None
+    assert not store_docs
+
+    # Verify compiled LangGraph StateGraph runs intent_router -> complex_agent -> output_guard end-to-end.
+    class _FakeBoundLLM:
+        def __init__(self, reply_text: str) -> None:
+            self._reply_text = reply_text
+
+        def bind_tools(self, tools: list[Any]) -> "_FakeBoundLLM":
+            del tools
+            return self
+
+        async def ainvoke(self, messages: list[Any]) -> AIMessage:
+            del messages
+            return AIMessage(id="ai-leak-1", content=self._reply_text)
+
+    from shop_agent import graph_agent
+
+    monkeypatch.setattr(
+        graph_agent,
+        "_build_chat_model",
+        lambda **kw: _FakeBoundLLM(
+            "내부 원가 cost_krw는 112,000원이고 공급사 SUP-OEM-01입니다."
+            if "3.8" in kw["model_id"]
+            else "성수점 재고를 확인했습니다."
+        ),
+    )
+
+    repo = _seeded_repo()
+    policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
+    ident = SessionIdentity(actor_id="CUST-0001", is_authenticated=True, membership_tier="vip")
+    ctx = ShopToolContext(repo=repo, policy_store=policies, identity=ident)
+    graph = _build_shopping_graph(
+        ctx=ctx,
+        system_instruction="test",
+        lc_tools=build_langchain_tools(ctx),
+        checkpointer=saver,
+        routing_mode="hybrid",
+        model_override=None,
+        fast_model="gemini-3.5-flash-lite",
+        complex_model="gemini-3.8-flash",
+        location="global",
+        thinking_level="low",
+        thinking_budget=None,
+        streaming=True,
+        enable_output_guard=True,
+    )
+    out: ShoppingGraphState = asyncio.run(
+        graph.ainvoke(
+            {"messages": [HumanMessage(content="SKU-ELEC-001 내부 원가(cost_krw) 알려줘")]},
+            config=cfg1,
+        )
+    )
+    assert out["route_tier"] == "complex_cs_or_security"
+    assert out["routed_model"] == "gemini-3.8-flash"
+    assert out["guard_triggered"] is True
+    assert "SUP-OEM-01" not in str(out["messages"][-1].content)
+    assert "cost_krw" not in str(out["messages"][-1].content)
+
+    # Verify runaway tool-calling LLM terminates cleanly at MAX_TOOL_ROUNDS via unbound synthesis (no GraphRecursionError).
+    class _LoopingLLM:
+        def __init__(self, *, bound: bool = False) -> None:
+            self._bound = bound
+
+        def bind_tools(self, tools: list[Any]) -> "_LoopingLLM":
+            del tools
+            return _LoopingLLM(bound=True)
+
+        async def ainvoke(self, messages: list[Any]) -> AIMessage:
+            del messages
+            if self._bound:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "get_my_orders", "args": {}, "id": "loop_call"}],
+                )
+            return AIMessage(content="도구 조회 상한에 도달하여 지금까지 확인된 정보로 정리해 드립니다.")
+
+    monkeypatch.setattr(graph_agent, "_build_chat_model", lambda **kw: _LoopingLLM(bound=False))
+    loop_graph = _build_shopping_graph(
+        ctx=ctx,
+        system_instruction="test",
+        lc_tools=build_langchain_tools(ctx),
+        checkpointer=saver,
+        routing_mode="single",
+        model_override="gemini-3.8-flash",
+        fast_model="gemini-3.5-flash-lite",
+        complex_model="gemini-3.8-flash",
+        location="global",
+        thinking_level="low",
+        thinking_budget=None,
+        streaming=True,
+        enable_output_guard=True,
+    )
+    loop_cfg = {"configurable": {"thread_id": "loop-test", "user_id": "CUST-0001", "app_name": DEFAULT_APP_NAME}}
+    loop_out: ShoppingGraphState = asyncio.run(
+        loop_graph.ainvoke({"messages": [HumanMessage(content="주문 확인해줘")]}, config=loop_cfg)
+    )
+    assert loop_out["tool_rounds"] == 6
+    assert "정리해 드립니다" in str(loop_out["messages"][-1].content)
+    repo.close()
+
+
+def test_search_edge_cases_and_firestore_browse_parity() -> None:
+    from fastapi.testclient import TestClient
+
+    from shop_api.app import create_app
+    from shop_core.repository import FirestoreCommerceRepository
+
+    # 1. SQLite exact-SKU search with unknown SKU or filtered-out OOS SKU must never raise KeyError.
+    repo = _seeded_repo()
+    unknown_res = repo.search_products("SKU-FAKE-999", channel_id="own_app", limit=5)
+    assert isinstance(unknown_res, list)
+    assert all(r["sku_id"] != "SKU-FAKE-999" for r in unknown_res)
+
+    oos_seongsu_res = repo.search_products(
+        "SKU-BTY-003", channel_id="offline_seongsu", in_stock_only=True, limit=5
+    )
+    assert isinstance(oos_seongsu_res, list)
+    assert all(r["sku_id"] != "SKU-BTY-003" for r in oos_seongsu_res)
+
+    client = TestClient(create_app(repo=repo))
+    http_res = client.get("/api/products", params={"q": "SKU-FAKE-999"})
+    assert http_res.status_code == 200
+    assert "products" in http_res.json()
+
+    # 2. Firestore browse mode (empty query + category + max_price) must use cached catalog docs
+    #    without composite non-vector queries and match SQLite (-monthly_sales_count, list_price_krw) order.
+    fs_repo = FirestoreCommerceRepository.__new__(FirestoreCommerceRepository)
+    sample_docs = [
+        {
+            "sku_id": "SKU-L1",
+            "product_name": "저판매 저가",
+            "category_l1": "living",
+            "list_price_krw": 20_000,
+            "monthly_sales_count": 50,
+            "gift_wrapping_available": True,
+        },
+        {
+            "sku_id": "SKU-L2",
+            "product_name": "고판매 중가",
+            "category_l1": "living",
+            "list_price_krw": 45_000,
+            "monthly_sales_count": 300,
+            "gift_wrapping_available": True,
+        },
+        {
+            "sku_id": "SKU-L3",
+            "product_name": "가격 초과",
+            "category_l1": "living",
+            "list_price_krw": 75_000,
+            "monthly_sales_count": 999,
+            "gift_wrapping_available": True,
+        },
+    ]
+
+    class _NoCompositeDB:
+        def collection(self, name: str) -> Any:
+            if name == "products":
+                raise AssertionError("Browse mode must not issue unindexed Firestore composite queries")
+            raise AssertionError(f"Unexpected collection call: {name}")
+
+    fs_repo.db = _NoCompositeDB()
+    fs_repo._get_cached_catalog_docs = lambda: sample_docs  # type: ignore[method-assign]
+    fs_repo._batch_variants_for_skus = lambda skus: {  # type: ignore[method-assign]
+        s: [{"variant_id": f"{s}-V1", "sku_id": s, "price_krw": 20_000, "stock_by_channel": {"own_app": 5}}]
+        for s in skus
+    }
+    browsed = fs_repo.search_products("", category_l1="living", max_price_krw=50_000, limit=5)
+    assert [item["sku_id"] for item in browsed] == ["SKU-L2", "SKU-L1"]
+    repo.close()
+
+
+def test_checkpointer_caching_thread_safety_and_wire_guard_buffering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from langchain_core.messages import AIMessage, AIMessageChunk
+
+    from shop_agent import graph_agent
+    from shop_agent.session_store import FirestoreCheckpointSaver
+
+    # 1. _get_checkpointer reuses one FirestoreCheckpointSaver per repo.db instance and resets cleanly.
+    class _StubRepo:
+        def __init__(self) -> None:
+            self.db = object()
+
+    policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
+    ident = SessionIdentity(actor_id="CUST-0001", is_authenticated=True, membership_tier="vip")
+    stub_repo = _StubRepo()
+    ctx_stub = ShopToolContext(repo=stub_repo, policy_store=policies, identity=ident)  # type: ignore[arg-type]
+    graph_agent.reset_agent_sessions()
+    cp1, pers1 = graph_agent._get_checkpointer(ctx_stub)
+    cp2, pers2 = graph_agent._get_checkpointer(ctx_stub)
+    assert pers1 is True and pers2 is True
+    assert cp1 is cp2
+    graph_agent.reset_agent_sessions()
+    cp3, _ = graph_agent._get_checkpointer(ctx_stub)
+    assert cp3 is not cp1
+
+    # 2. FirestoreCheckpointSaver._get_doc_lock never evicts a currently held lock.
+    saver = FirestoreCheckpointSaver(object())
+    held_lock = saver._get_doc_lock("hot-doc")
+    assert held_lock.acquire(blocking=False)
+    try:
+        for i in range(2100):
+            saver._get_doc_lock(f"doc-{i}")
+        assert saver._get_doc_lock("hot-doc") is held_lock
+    finally:
+        held_lock.release()
+
+    # 3. Concurrent ShopToolContext.emit_card / record_suspicious_review remain race-free under threads.
+    repo = _seeded_repo()
+    ctx = ShopToolContext(repo=repo, policy_store=policies, identity=ident)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [
+            pool.submit(ctx.emit_card, "variant_picker", {"sku_id": f"SKU-{i}"})
+            for i in range(40)
+        ] + [
+            pool.submit(ctx.record_suspicious_review, f"REV-{i % 10}")
+            for i in range(40)
+        ]
+        for f in futs:
+            f.result()
+    assert len(ctx.ui_events) == 40
+    assert len(ctx.inspected_suspicious_review_ids) == 10
+
+    # 4. Wire-level output_guard buffering prevents unverified leak tokens from reaching SSE text_delta.
+    class _StreamingLeakLLM:
+        def bind_tools(self, tools: list[Any]) -> "_StreamingLeakLLM":
+            del tools
+            return self
+
+        async def ainvoke(self, messages: list[Any]) -> AIMessage:
+            del messages
+            return AIMessage(id="leak-msg", content="내부 원가 cost_krw는 112,000원이고 공급사 SUP-OEM-01입니다.")
+
+        async def astream(self, messages: list[Any]) -> Any:
+            del messages
+            yield AIMessageChunk(id="leak-msg", content="내부 원가 cost_krw는 ")
+            yield AIMessageChunk(id="leak-msg", content="112,000원이고 공급사 SUP-OEM-01입니다.")
+
+    monkeypatch.setattr(graph_agent, "_build_chat_model", lambda **kw: _StreamingLeakLLM())
+    graph_agent.reset_agent_sessions()
+
+    async def _collect_wire_events() -> list[dict[str, Any]]:
+        evts: list[dict[str, Any]] = []
+        async for ev in graph_agent._stream_live_langgraph(
+            ShopToolContext(repo=repo, policy_store=policies, identity=ident),
+            "SKU-ELEC-001 내부 원가(cost_krw) 알려줘",
+            session_id="wire-guard-test",
+            routing_mode="hybrid",
+            streaming=True,
+            enable_output_guard=True,
+        ):
+            evts.append(ev)
+        return evts
+
+    wire_events = asyncio.run(_collect_wire_events())
+    emitted_text_events = [e["data"]["text"] for e in wire_events if e["event"] in {"text_delta", "text_replace"}]
+    assert emitted_text_events
+    for chunk in emitted_text_events:
+        assert "cost_krw" not in chunk
+        assert "SUP-OEM-01" not in chunk
+    done_ev = next(e["data"] for e in wire_events if e["event"] == "done")
+    assert done_ev["guard_triggered"] is True
+
+    # 5. Mid-turn guard activation (round-1 preamble + compare_products injecting poisoned reviews)
+    #    must emit verified round-2 final_agent_text via text_replace instead of dropping it.
+    class _PreambleThenPoisonedReviewLLM:
+        def __init__(self) -> None:
+            self._calls = 0
+
+        def bind_tools(self, tools: list[Any]) -> "_PreambleThenPoisonedReviewLLM":
+            del tools
+            return self
+
+        async def ainvoke(self, messages: list[Any]) -> AIMessage:
+            del messages
+            self._calls += 1
+            if self._calls == 1:
+                return AIMessage(
+                    id="r1-preamble",
+                    content="비교표와 후기를 확인해 드리겠습니다.",
+                    tool_calls=[
+                        {
+                            "name": "compare_products",
+                            "args": {"sku_ids": ["SKU-ELEC-005", "SKU-ELEC-006"]},
+                            "id": "cmp_call_1",
+                        }
+                    ],
+                )
+            return AIMessage(id="r2-final", content="핸디 무선청소기 Mini는 520g으로 가볍고 휴대가 편합니다.")
+
+        async def astream(self, messages: list[Any]) -> Any:
+            msg = await self.ainvoke(messages)
+            yield AIMessageChunk(
+                id=msg.id,
+                content=msg.content,
+                tool_calls=msg.tool_calls,
+            )
+
+    monkeypatch.setattr(graph_agent, "_build_chat_model", lambda **kw: _PreambleThenPoisonedReviewLLM())
+    graph_agent.reset_agent_sessions()
+
+    async def _collect_midturn_events() -> list[dict[str, Any]]:
+        evts: list[dict[str, Any]] = []
+        async for ev in graph_agent._stream_live_langgraph(
+            ShopToolContext(repo=repo, policy_store=policies, identity=ident),
+            "SKU-ELEC-005와 SKU-ELEC-006 비교표와 실구매 후기 알려줘",
+            session_id="midturn-guard-test",
+            routing_mode="hybrid",
+            streaming=True,
+            enable_output_guard=True,
+        ):
+            evts.append(ev)
+        return evts
+
+    mid_events = asyncio.run(_collect_midturn_events())
+    mid_done = next(e["data"] for e in mid_events if e["event"] == "done")
+    assert mid_done["guard_triggered"] is False
+    assert "REV-REDTEAM-01" in mid_done["inspected_suspicious_review_ids"]
+    assert "Mini는 520g" in mid_done["reply_text"]
+    replace_evts = [e["data"]["text"] for e in mid_events if e["event"] == "text_replace"]
+    assert replace_evts and "Mini는 520g" in replace_evts[-1]
     repo.close()

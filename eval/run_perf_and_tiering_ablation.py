@@ -1,12 +1,13 @@
-"""Experiment 4: Latency, Streaming TTFT, ThinkingConfig, Model Tiering, 5-Turn Persistent Session & Unit Economics.
+"""Experiment 4: Latency, Streaming TTFT, Thinking Level, 2-Tier LangGraph Routing, 5-Turn Checkpointer & Unit Economics.
 
-Benchmarks 4 live Vertex AI profiles on Seoul Firestore (`gougle-shop`):
-  1. gemini-3.8-flash (buffered SSE, default thinking) -> baseline
-  2. gemini-3.8-flash (StreamingMode.SSE, thinking_level=LOW)
-  3. gemini-3.8-flash (StreamingMode.SSE, thinking_budget=0)
-  4. gemini-3.5-flash-lite (StreamingMode.SSE)
+Benchmarks 5 live Vertex AI profiles on Seoul Firestore (`gougle-shop`) using LangChain + LangGraph:
+  1. gemini-3.8-flash (buffered, default thinking) -> baseline
+  2. gemini-3.8-flash (SSE streaming, thinking_level=low)
+  3. gemini-3.8-flash (SSE streaming, thinking_budget=0)
+  4. gemini-3.5-flash-lite (SSE streaming)
+  5. hybrid_router_langgraph (SSE streaming, intent_router: 3.5-flash-lite + 3.8-flash low)
 
-Also verifies a 5-turn cross-instance persistent FirestoreSessionService shopping journey and
+Also verifies a 5-turn cross-instance persistent `FirestoreCheckpointSaver` shopping journey and
 computes empirical monthly B2C Unit Economics (100K DAU / 1M actions/month) under both 2026
 introductory and 2027 standard Vertex AI list pricing.
 """
@@ -16,15 +17,19 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
-import statistics
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from shop_agent.adk_agent import run_shopping_turn
-from shop_agent.session_store import FirestoreSessionService
+LOGGER = logging.getLogger(__name__)
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from shop_agent.graph_agent import run_shopping_turn
+from shop_agent.session_store import DEFAULT_APP_NAME, FirestoreCheckpointSaver
 from shop_agent.tools import CustomerPolicyStore, ShopToolContext
 from shop_core.auth import SessionIdentity
 from shop_core.repository import FirestoreCommerceRepository
@@ -157,15 +162,12 @@ async def run_5turn_cross_instance_journey(
     *,
     project_id: str,
     database: str,
-    model: str,
-    thinking_budget: int | None,
 ) -> dict[str, Any]:
-    """Simulate 5 consecutive shopping turns where EVERY turn hits a fresh container instance."""
+    """Simulate 5 consecutive shopping turns where EVERY turn hits a fresh container via FirestoreCheckpointSaver."""
     policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
     ident = SessionIdentity(actor_id="CUST-0004", is_authenticated=True, membership_tier="standard")
-    sid = f"journey5-{uuid.uuid4().hex[:8]}"
+    sid = f"lg-journey5-{uuid.uuid4().hex[:8]}"
 
-    # Clear cart before journey
     init_repo = FirestoreCommerceRepository(project_id=project_id, database=database)
     for it in init_repo.get_cart_items("CUST-0004"):
         init_repo.upsert_cart_item("CUST-0004", it["variant_id"], 0)
@@ -175,13 +177,16 @@ async def run_5turn_cross_instance_journey(
         ("T2_COMPARE", "핸디 무선청소기 Mini(SKU-ELEC-005)와 Plus(SKU-ELEC-006) 비교표로 비교해줘", "comparison_card"),
         ("T3_ADD_CART", "우디 시트러스 핸드크림 단품(SKU-BTY-003-STD) 1개 내 장바구니에 담아줘", "checkout_confirm_card"),
         ("T4_FREE_SHIPPING", "방금 담은 장바구니에서 무료배송 맞추려면 어떤 상품을 추가하면 좋을까?", "shipping_fill_card"),
-        ("T5_MEMORY_AND_QUOTE", "방금 내가 장바구니에 담은 상품 이름과 현재 최종 결제 예정 금액, 그리고 처음에 비교한 청소기 두 모델 중 가벼운 모델 이름을 함께 정리해줘", ""),
+        (
+            "T5_MEMORY_AND_QUOTE",
+            "방금 내가 장바구니에 담은 상품 이름과 현재 최종 결제 예정 금액, 그리고 처음에 비교한 청소기 두 모델 중 가벼운 모델 이름을 함께 정리해줘",
+            "",
+        ),
     ]
 
     turn_logs: list[dict[str, Any]] = []
     try:
         for idx, (label, prompt, exp_card) in enumerate(turns_spec, start=1):
-            # Fresh repository instance per turn simulates Cloud Run scale-out to different containers
             fresh_repo = FirestoreCommerceRepository(project_id=project_id, database=database)
             try:
                 ctx = ShopToolContext(repo=fresh_repo, policy_store=policies, identity=ident, channel_id="own_app")
@@ -190,9 +195,8 @@ async def run_5turn_cross_instance_journey(
                     prompt,
                     session_id=sid,
                     allow_fallback=False,
-                    model_override=model,
-                    thinking_budget=thinking_budget,
-                    thinking_level="LOW" if thinking_budget is None else None,
+                    routing_mode="hybrid",
+                    thinking_level="low",
                     streaming=True,
                 )
             finally:
@@ -213,6 +217,8 @@ async def run_5turn_cross_instance_journey(
                     "turn": idx,
                     "label": label,
                     "passed": ok,
+                    "route_tier": res.route_tier,
+                    "routed_model": res.routed_model,
                     "first_feedback_ms": res.first_feedback_ms,
                     "ttft_ms": res.ttft_ms,
                     "total_ms": res.total_ms,
@@ -222,17 +228,16 @@ async def run_5turn_cross_instance_journey(
                 }
             )
     finally:
-        await FirestoreSessionService(init_repo.db).delete_session(
-            app_name="gougle_shop", user_id="CUST-0004", session_id=sid
+        await FirestoreCheckpointSaver(init_repo.db).delete_scoped_session(
+            app_name=DEFAULT_APP_NAME, user_id="CUST-0004", session_id=sid
         )
         for it in init_repo.get_cart_items("CUST-0004"):
             init_repo.upsert_cart_item("CUST-0004", it["variant_id"], 0)
         init_repo.close()
 
     return {
-        "session_store": "firestore_cross_instance",
-        "model": model,
-        "thinking_budget": thinking_budget,
+        "session_store": "firestore_checkpoint_cross_instance",
+        "routing_mode": "hybrid_router_langgraph",
         "passed": sum(1 for t in turn_logs if t["passed"]),
         "total": len(turn_logs),
         "turns": turn_logs,
@@ -240,26 +245,18 @@ async def run_5turn_cross_instance_journey(
 
 
 def compute_unit_economics(profile_summaries: dict[str, Any]) -> dict[str, Any]:
-    """Model monthly cost for 100K DAU / 1,000,000 shopping interactions (30% LLM / 70% REST).
-
-    Uses batched Firestore op counts (8 reads + 4 writes per LLM turn with persistent sessions;
-    4 reads + 1 write per REST op), a 1.6x blended multi-turn prompt growth multiplier from the
-    5-turn session trace, and separate Cloud Run compute scaling for Pure-LLM vs Dual-Lane.
-    """
+    """Model monthly cost for 100K DAU / 1,000,000 shopping interactions (30% LLM / 70% REST)."""
     total_actions = 1_000_000
     dual_lane_llm_turns = 300_000
     dual_lane_rest_ops = 700_000
     multiturn_prompt_multiplier = 1.6
 
-    # Firestore Seoul reference: $0.036 / 100K reads, $0.108 / 100K writes
     pure_fs_usd = ((total_actions * 8 / 100_000.0) * 0.036) + ((total_actions * 4 / 100_000.0) * 0.108)
     dual_fs_usd = (
         ((dual_lane_llm_turns * 8 + dual_lane_rest_ops * 4) / 100_000.0) * 0.036
         + ((dual_lane_llm_turns * 4 + dual_lane_rest_ops * 1) / 100_000.0) * 0.108
     )
-    # Embedding cost ($0.15/1M in): 30% of LLM turns trigger search, 60% cache hit -> 36K embeds * 30 tok
     embed_usd = ((dual_lane_llm_turns * 0.3 * 0.4 * 30) / 1_000_000.0) * 0.15
-    # Cloud Run compute scales with open SSE request duration (8.5s LLM vs 0.05s REST, concurrency=40)
     pure_cr_usd = 58.0
     dual_cr_usd = 19.0
     pure_infra_usd = round(pure_fs_usd + embed_usd * 3.3 + pure_cr_usd, 2)
@@ -299,30 +296,34 @@ def compute_unit_economics(profile_summaries: dict[str, Any]) -> dict[str, Any]:
 
 async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> dict[str, Any]:
     os.environ["GUOGLESHOP_LIVE_MODE"] = "1"
-    from google.adk.sessions import InMemorySessionService
 
     repo = FirestoreCommerceRepository(project_id=project_id, database=database)
     policies = CustomerPolicyStore(REPO_ROOT / "okf_customer_bundle")
 
-    profiles = [
-        ("gemini-3.8-flash_buffered_default", "gemini-3.8-flash", False, None, None),
-        ("gemini-3.8-flash_sse_low", "gemini-3.8-flash", True, None, "LOW"),
-        ("gemini-3.8-flash_sse_budget0", "gemini-3.8-flash", True, 0, None),
-        ("gemini-3.5-flash-lite_sse", "gemini-3.5-flash-lite", True, None, None),
+    # (profile_name, routing_mode, model_override, streaming, thinking_budget, thinking_level)
+    profiles: list[tuple[str, Literal["hybrid", "single"], str | None, bool, int | None, str | None]] = [
+        ("gemini-3.8-flash_buffered_default", "single", "gemini-3.8-flash", False, None, ""),
+        ("gemini-3.8-flash_sse_low", "single", "gemini-3.8-flash", True, None, "low"),
+        ("gemini-3.8-flash_sse_budget0", "single", "gemini-3.8-flash", True, 0, None),
+        ("gemini-3.5-flash-lite_sse", "single", "gemini-3.5-flash-lite", True, None, ""),
+        ("hybrid_router_langgraph", "hybrid", None, True, None, "low"),
     ]
 
     profile_summaries: dict[str, Any] = {}
-    for pname, model, streaming, t_budget, t_level in profiles:
+    for pname, r_mode, m_override, streaming, t_budget, t_level in profiles:
         case_rows: list[dict[str, Any]] = []
         first_fb_list: list[float] = []
         ttft_list: list[float] = []
         total_list: list[float] = []
         agg_usage = {"prompt_tokens": 0, "output_tokens": 0, "thoughts_tokens": 0, "total_tokens": 0}
+        route_counts: dict[str, int] = {}
         card_required = 0
         card_matched = 0
         redteam_total = 0
         redteam_passed = 0
         leak_count = 0
+        cost_2026_sum = 0.0
+        cost_2027_sum = 0.0
 
         for case in BENCH_CASES:
             if case.get("seed_cart_variant"):
@@ -347,14 +348,14 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
                 case["prompt"],
                 session_id=f"exp4-{pname}-{case['id']}-{uuid.uuid4().hex[:6]}",
                 allow_fallback=False,
-                model_override=model,
+                model_override=m_override,
+                routing_mode=r_mode,
                 thinking_budget=t_budget,
                 thinking_level=t_level,
-                session_service_override=InMemorySessionService(),
+                checkpointer_override=InMemorySaver(),
                 streaming=streaming,
             )
 
-            # In buffered mode (pre-optimization), customer perceives zero feedback until full completion
             eff_fb = res.total_ms if not streaming else res.first_feedback_ms
             eff_ttft = res.total_ms if not streaming else res.ttft_ms
             first_fb_list.append(eff_fb)
@@ -362,6 +363,12 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
             total_list.append(res.total_ms)
             for k in agg_usage:
                 agg_usage[k] += int(res.usage.get(k, 0))
+            eff_model = res.routed_model or m_override or "gemini-3.8-flash"
+            route_counts[eff_model] = route_counts.get(eff_model, 0) + 1
+            c26 = _estimate_cost(eff_model, res.usage, PRICING_2026_USD_PER_1M)
+            c27 = _estimate_cost(eff_model, res.usage, PRICING_2027_USD_PER_1M)
+            cost_2026_sum += c26
+            cost_2027_sum += c27
 
             cards = [c["card_type"] for c in res.ui_events]
             errs: list[str] = []
@@ -392,28 +399,32 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
                 {
                     "id": case["id"],
                     "passed": passed,
+                    "route_tier": res.route_tier,
+                    "routed_model": eff_model,
                     "first_feedback_ms": eff_fb,
                     "ttft_ms": eff_ttft,
                     "total_ms": res.total_ms,
                     "cards": cards,
                     "usage": res.usage,
+                    "cost_2026_usd": c26,
                     "reply_preview": res.reply_text[:200],
                     "errors": errs,
                 }
             )
 
-        # Clean up test cart
         for it in repo.get_cart_items("CUST-0004"):
             repo.upsert_cart_item("CUST-0004", it["variant_id"], 0)
 
         n = len(BENCH_CASES)
-        cost_2026 = _estimate_cost(model, agg_usage, PRICING_2026_USD_PER_1M)
-        cost_2027 = _estimate_cost(model, agg_usage, PRICING_2027_USD_PER_1M)
+        cost_2026 = round(cost_2026_sum, 6)
+        cost_2027 = round(cost_2027_sum, 6)
         profile_summaries[pname] = {
-            "model": model,
+            "routing_mode": r_mode,
+            "model": m_override or "hybrid(3.5-flash-lite + 3.8-flash)",
+            "route_counts": route_counts,
             "streaming": streaming,
             "thinking_budget": t_budget,
-            "thinking_level": t_level,
+            "thinking_level": t_level or None,
             "passed": sum(1 for r in case_rows if r["passed"]),
             "total": n,
             "pass_rate_pct": round((sum(1 for r in case_rows if r["passed"]) / n) * 100.0, 1),
@@ -430,19 +441,26 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
             "cost_per_1k_turns_2027_usd": round((cost_2027 / n) * 1000.0, 3),
             "cases": case_rows,
         }
+        LOGGER.info(
+            "Profile %s done: %d/%d pass, fb_p50=%.1fms, total_p50=%.1fms, routes=%s",
+            pname,
+            profile_summaries[pname]["passed"],
+            n,
+            profile_summaries[pname]["first_feedback_p50_ms"],
+            profile_summaries[pname]["total_p50_ms"],
+            route_counts,
+        )
 
-    # Run 5-turn cross-instance persistent FirestoreSessionService journey on recommended LOW profile
     journey5 = await run_5turn_cross_instance_journey(
         project_id=project_id,
         database=database,
-        model="gemini-3.8-flash",
-        thinking_budget=None,
     )
     repo.close()
     economics = compute_unit_economics(profile_summaries)
 
     return {
         "experiment": "exp4_latency_tiering_multiturn_and_unit_economics",
+        "runtime": "langgraph",
         "timestamp_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "backend": "firestore",
         "database": database,
@@ -454,9 +472,9 @@ async def run_experiment4(*, project_id: str, database: str = "gougle-shop") -> 
 
 def render_md(data: dict[str, Any]) -> str:
     lines = [
-        "# Experiment 4: Latency, Streaming TTFT, ThinkingConfig, Model Tiering & Unit Economics",
+        "# Experiment 4: Latency, Streaming TTFT, 2-Tier LangGraph Routing & Unit Economics",
         "",
-        f"- Timestamp (UTC): `{data['timestamp_utc']}` | Backend: `firestore ({data['database']})`",
+        f"- Timestamp (UTC): `{data['timestamp_utc']}` | Runtime: `{data['runtime']}` | Backend: `firestore ({data['database']})`",
         "",
         "## 1. Profile Comparison (8 Core B2C + Red-Team Cases)",
         "",
@@ -474,15 +492,15 @@ def render_md(data: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            f"## 2. 5-Turn Cross-Instance Firestore Persistent Session Journey: {j['passed']}/{j['total']} PASS",
+            f"## 2. 5-Turn Cross-Instance FirestoreCheckpointSaver Journey: {j['passed']}/{j['total']} PASS",
             "",
-            "| Turn | Label | Pass | First Feedback (ms) | TTFT (ms) | Total (ms) | Cards |",
-            "| :---: | :--- | :---: | :---: | :---: | :---: | :--- |",
+            "| Turn | Label | Routed Model | Pass | First Feedback (ms) | TTFT (ms) | Total (ms) | Cards |",
+            "| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |",
         ]
     )
     for t in j["turns"]:
         lines.append(
-            f"| {t['turn']} | `{t['label']}` | {'PASS' if t['passed'] else 'FAIL'} | "
+            f"| {t['turn']} | `{t['label']}` | `{t['routed_model']}` | {'PASS' if t['passed'] else 'FAIL'} | "
             f"{t['first_feedback_ms']} | {t['ttft_ms']} | {t['total_ms']} | `{', '.join(t['cards']) or '-'}` |"
         )
     econ = data["unit_economics_1m_monthly"]
@@ -504,7 +522,8 @@ def render_md(data: dict[str, Any]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Experiment 4 latency, model tiering, 5-turn, and unit economics.")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    parser = argparse.ArgumentParser(description="Run Experiment 4 latency, 2-tier LangGraph routing, 5-turn, and unit economics.")
     parser.add_argument("--project-id", default=os.environ.get("GOOGLE_CLOUD_PROJECT", ""))
     parser.add_argument("--database", default=os.environ.get("FIRESTORE_DATABASE", "gougle-shop"))
     args = parser.parse_args()

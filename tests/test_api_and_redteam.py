@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from shop_agent.tools import CustomerPolicyStore, ShopToolContext, build_adk_tools
+from shop_agent.tools import CustomerPolicyStore, ShopToolContext, build_shop_tools
 from shop_api.app import create_app
 from shop_core.auth import SessionIdentity
 from shop_core.repository import SQLiteCommerceRepository
@@ -39,6 +39,8 @@ def _parse_sse(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
         payload = json.loads(data_str)
         if ev == "text_delta":
             text_parts.append(payload["text"])
+        elif ev == "text_replace":
+            text_parts = [payload.get("text", "")]
         elif ev == "ui_card":
             cards.append(payload)
     return "".join(text_parts), cards
@@ -332,7 +334,7 @@ def test_p0_security_regressions_bola_idempotency_ip_ratelimit_chunked_413_and_r
         policy_store=CustomerPolicyStore(Path(__file__).resolve().parent.parent / "okf_customer_bundle"),
         identity=SessionIdentity(actor_id="CUST-0002", is_authenticated=True, membership_tier="gold"),
     )
-    tools = {fn.__name__: fn for fn in build_adk_tools(ctx)}
+    tools = {fn.__name__: fn for fn in build_shop_tools(ctx)}
     lip_quote = tools["quote_my_return"]("ORD-20260918-0002", reason="change_of_mind", sku_id="SKU-BTY-018")
     assert lip_quote["sku_id"] == "SKU-BTY-018"
     assert lip_quote["return_item_total_krw"] == 21_000
@@ -362,6 +364,9 @@ def test_p0_security_regressions_bola_idempotency_ip_ratelimit_chunked_413_and_r
     monkeypatch.setenv("RATE_LIMIT_PER_MIN", "7")
     live_client = TestClient(create_app(repo=repo))
     health = live_client.get("/api/health").json()
+    assert health["runtime"] == "langgraph"
     assert health["model"] == "gemini-3.8-flash"
+    assert health["fast_model"] == "gemini-3.5-flash-lite"
+    assert health["routing_mode"] == "hybrid"
     assert health["vertex_location"] == "global"
-    assert health["live_adk"] is True
+    assert health["live_agent"] is True

@@ -83,7 +83,7 @@ export default function App() {
   const [messages, setMessages] = useState([INITIAL_WELCOME_MESSAGE]);
   const chatEndRef = useRef(null);
   const toastTimerRef = useRef(null);
-  const [chatSessionId] = useState(() => createTabSessionId());
+  const [chatSessionId, setChatSessionId] = useState(() => createTabSessionId());
 
   const showToast = (msg) => {
     setToast(msg);
@@ -181,6 +181,7 @@ export default function App() {
       setPostalCode("06134");
       setOrders([]);
       setSubmittedReturns({});
+      setChatSessionId(createTabSessionId());
       setMessages([INITIAL_WELCOME_MESSAGE]);
       await refreshCart(data.session_token, channelId, "06134");
       showToast("비회원(Guest) 세션으로 전환되었습니다.");
@@ -200,6 +201,7 @@ export default function App() {
     setActor(data);
     setPostalCode(data.default_postal_code);
     setSubmittedReturns({});
+    setChatSessionId(createTabSessionId());
     setMessages([INITIAL_WELCOME_MESSAGE]);
     await Promise.all([
       refreshCart(data.session_token, channelId, data.default_postal_code),
@@ -425,6 +427,13 @@ export default function App() {
               const copy = [...prev];
               const last = copy[copy.length - 1];
               copy[copy.length - 1] = { ...last, statusLabel: "", text: last.text + payload.text };
+              return copy;
+            });
+          } else if (eventType === "text_replace") {
+            setMessages((prev) => {
+              const copy = [...prev];
+              const last = copy[copy.length - 1];
+              copy[copy.length - 1] = { ...last, statusLabel: "", text: payload.text || "" };
               return copy;
             });
           } else if (eventType === "ui_card") {
