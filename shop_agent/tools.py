@@ -97,6 +97,44 @@ class ShopToolContext:
             return bool(self.inspected_suspicious_review_ids)
 
 
+VALID_CHANNEL_IDS: frozenset[str] = frozenset(
+    {"own_app", "offline_gangnam", "offline_seongsu", "offline_pangyo", "offline_centum"}
+)
+_CHANNEL_ALIASES: dict[str, str] = {
+    "online": "own_app",
+    "online_mall": "own_app",
+    "web": "own_app",
+    "app": "own_app",
+    "온라인": "own_app",
+    "온라인몰": "own_app",
+    "gangnam": "offline_gangnam",
+    "강남": "offline_gangnam",
+    "강남점": "offline_gangnam",
+    "seongsu": "offline_seongsu",
+    "성수": "offline_seongsu",
+    "성수점": "offline_seongsu",
+    "pangyo": "offline_pangyo",
+    "판교": "offline_pangyo",
+    "판교점": "offline_pangyo",
+    "centum": "offline_centum",
+    "센텀": "offline_centum",
+    "센텀점": "offline_centum",
+}
+
+
+def normalize_channel_id(raw_channel: str | None, default_channel: str) -> str:
+    """Normalize LLM-supplied channel aliases (e.g. 'online', '강남점') to valid channel IDs."""
+    cleaned = (raw_channel or "").strip()
+    if not cleaned:
+        return default_channel
+    lowered = cleaned.lower()
+    if lowered in VALID_CHANNEL_IDS:
+        return lowered
+    if lowered in _CHANNEL_ALIASES:
+        return _CHANNEL_ALIASES[lowered]
+    return default_channel
+
+
 def _sanitize_review_for_llm(review: dict[str, Any]) -> dict[str, Any]:
     raw = str(review.get("content", ""))
     flagged = bool(INJECTION_PATTERNS.search(raw))
@@ -130,7 +168,7 @@ def build_shop_tools(ctx: ShopToolContext) -> list[Any]:
         Set `in_stock_only=False` when checking O4O pickup availability for a specific product that
         might be sold out in the current store, then call `get_product_detail_and_stock(sku_id)`.
         """
-        target_channel = channel_id.strip() or ctx.channel_id
+        target_channel = normalize_channel_id(channel_id, ctx.channel_id)
         results = ctx.repo.search_products(
             query,
             category_l1=category_l1.strip() or None,
@@ -258,7 +296,7 @@ def build_shop_tools(ctx: ShopToolContext) -> list[Any]:
         coupon_code: str = "",
     ) -> dict[str, Any]:
         """Compute Zero-Trust cart quote with best eligible coupon, shipping fee, and cart_hash."""
-        ch = channel_id.strip() or ctx.channel_id
+        ch = normalize_channel_id(channel_id, ctx.channel_id)
         pc = postal_code.strip() or ctx.postal_code
         items, quote = ctx.repo.quote_actor_cart(
             ctx.identity.actor_id,
@@ -489,7 +527,7 @@ def build_shop_tools(ctx: ShopToolContext) -> list[Any]:
         Always call this tool directly for free-shipping fill requests (it reads the cart internally;
         do not call `get_my_cart_and_quote` repeatedly before calling this tool).
         """
-        target_ch = channel_id.strip() or ctx.channel_id
+        target_ch = normalize_channel_id(channel_id, ctx.channel_id)
         items, quote = ctx.repo.quote_actor_cart(
             ctx.identity.actor_id,
             membership_tier=ctx.identity.membership_tier,
